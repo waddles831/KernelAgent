@@ -29,10 +29,9 @@
   "optimization_max_no_improvement": 3,
   "optimization_timeout_s": 3600,
   "task_ids": [
-    35,
-    49,
-    52,
-    63
+    1,
+    40,
+    88
   ],
   "task_range": null,
   "memory_mode": "frozen",
