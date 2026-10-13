@@ -260,6 +260,58 @@ Frozen arms read `memory_snapshots/source_v1`, built from the source config via
 explicitly-started GPU experiment. See `docs/MEMORY_INTEGRATION_NOTES.md` for the
 schema, anti-leakage rules, and what is implemented versus planned.
 
+### Running the final 2x2 experiment
+
+The factors are `O` = hardware-guided optimization (`--optimize`, needs NCU) and
+`M` = measured cross-task memory (`--memory-mode`). The eval tasks must be
+**disjoint** from the memory source tasks (the committed configs use source
+`[2,36,63,94,98]` and eval `[1,40,88]`).
+
+```bash
+PY=/data/root/venvs/kernelagent/bin/python3.10
+# Server settings are not in the tracked configs; pass them on the CLI or use a
+# temp config: --model deepseek-flash --api-base-url https://api.deepseek.com \
+#   --api-key-env DEEPSEEK_API_KEY
+COMMON="--model deepseek-flash --api-base-url https://api.deepseek.com --api-key-env DEEPSEEK_API_KEY --gpu-id 0"
+
+# 1) Build source memory (source tasks, optimize on, collect only)
+$PY -m kernelbench_runner.cli --config configs/memory_source_collect.json $COMMON
+$PY -m kernelbench_runner.memory_cli summarize --store memory --version exp-v1
+$PY -m kernelbench_runner.memory_cli snapshot --store memory \
+    --dest memory_snapshots/source_v1 --label source_v1
+
+# 2) Seed run: generate ONE fixed starting kernel per eval task (optimize off,
+#    memory off). This makes the O+ arms paired.
+SEED=ab_seed_$(date -u +%Y%m%dT%H%M%SZ)
+$PY -m kernelbench_runner.cli --config configs/memory_gen_off.json $COMMON \
+    --experiment-name "$SEED"
+# -> runs/$SEED/kernels/<NNN_task>/kernel_function.py
+
+# 3) Four arms (each with its own --experiment-name)
+# O- M-  and  O- M+  (generation-stage memory; unpaired, LLM stochastic)
+$PY -m kernelbench_runner.cli --config configs/memory_gen_off.json    $COMMON --experiment-name ab_om_om
+$PY -m kernelbench_runner.cli --config configs/memory_gen_frozen.json $COMMON --experiment-name ab_om_op
+# O+ M-  and  O+ M+  (optimization-stage memory; PAIRED on the seed kernels)
+$PY -m kernelbench_runner.cli --config configs/memory_control_off.json \
+    $COMMON --experiment-name ab_op_om --starting-kernel-root runs/$SEED/kernels
+$PY -m kernelbench_runner.cli --config configs/memory_frozen_unseen_eval.json \
+    $COMMON --experiment-name ab_op_op --starting-kernel-root runs/$SEED/kernels
+
+# 4) Report per arm: correctness rate, per-task speedup, geomean over comparable
+#    tasks, plus retrieval logs. Report O- (transfer at generation) and O+
+#    (optimization) separately, and note that O+ is paired while O- is not.
+```
+
+Fairness notes:
+
+- `random_seed` seeds **evaluator inputs and the contract test**, not LLM
+  sampling, so two unpaired arms generate different kernels. For the O+ arms use
+  `--starting-kernel-root` (paired) to remove generation variance; for O- arms
+  compare repeated runs (`n >= 3`) instead of a single pair.
+- Enabled memory injects extra prompt tokens; record that cost.
+- `--starting-kernel-root` reuses `<root>/<NNN_task>/kernel_function.py`; if a
+  task file is missing it falls back to normal generation.
+
 ## Numerical precision contract
 
 Benchmarking only runs after all correctness trials pass. A

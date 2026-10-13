@@ -45,6 +45,11 @@ class RunnerConfig:
     # (seeded float32, allclose 1e-3, output dtype match) instead of an
     # LLM-generated test.
     generation_project_contract: bool = True
+    # Paired experiments: reuse fixed starting kernels instead of generating,
+    # so optimization arms share identical starting points. Points at a
+    # directory containing <NNN_task>/kernel_function.py (e.g. a prior seed
+    # run's runs/<exp>/kernels directory). None disables reuse.
+    starting_kernel_root: str | None = None
     benchmark_warmup_ms: float = 1000.0
     benchmark_rep_ms: float = 100.0
     generation_timeout_s: int = 1800

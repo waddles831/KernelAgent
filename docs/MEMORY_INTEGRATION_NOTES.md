@@ -424,16 +424,22 @@ The line between **implemented** and **planned** maps directly to code:
    `task_result` + `attempt` records; `memory_cli report` audits them). Manual
    audit of a real trajectory still requires an optimization run.
    *(implemented; not yet exercised on GPU)*
-3. **Frozen-memory pilot:** configs and retrieval/snapshot tooling are ready
-   (`memory_source_collect.json`, `memory_frozen_unseen_eval.json`,
-   `memory_control_off.json`, `memory_cli snapshot`); the GPU comparison has
-   **not** been run. *(ready, deferred)*
+3. **Frozen-memory pilot:** tooling and configs are ready and an O+ pilot
+   (optimize greedy 1 round, eval `[1,40,88]`, source `[2,36,63,94,98]`) has
+   been run with NCU enabled. It was a **null result**: correctness 3/3 both
+   arms, control geomean 2.04x vs frozen 1.32x, with the difference driven by
+   single-run generation variance on task 1 (5.24x vs 1.44x) rather than memory.
+   The retrieval mechanism was confirmed (each M+ task injected 2 retrieval
+   records). A **paired mode** (`--starting-kernel-root`, reuse fixed starting
+   kernels for the O+ arms) is implemented so the memory factor can be isolated
+   from generation variance; repeated runs are still required for a verdict.
+   *(piloted, null; paired mode ready)*
 4. **Continual-update experiment:** mode and anti-leakage ordering implemented;
    `memory_continual_retest.json` is for existing-task retest reporting only.
    *(ready, deferred)*
-5. **Optional extensions:** generation/seed memory, LLM-authored lessons,
-   multi-kernel attribution, and exploration allocation remain **planned**.
+5. **Optional extensions:** LLM-authored lessons, multi-kernel attribution, and
+   exploration allocation remain **planned**; generation/seed memory is
+   implemented as an opt-in hook.
 
-GPU experiments and paid model calls are intentionally **not** started by this
-work. Existing-task retest and unseen-task transfer must be reported separately;
-reusing a task's own past solution measures reuse, not transfer.
+See `docs/README.md` ("Running the final 2x2 experiment") for the exact command
+sequence, including the seed run and `--starting-kernel-root` paired mode.

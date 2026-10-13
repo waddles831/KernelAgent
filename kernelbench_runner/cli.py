@@ -78,6 +78,7 @@ def _parser() -> argparse.ArgumentParser:
         "memory_snapshot_label": ("--memory-snapshot-label", str),
         "memory_max_items": ("--memory-max-items", int),
         "memory_prompt_budget_chars": ("--memory-prompt-budget-chars", int),
+        "starting_kernel_root": ("--starting-kernel-root", str),
     }
     for field_name, (flag, field_type) in overrides.items():
         parser.add_argument(flag, dest=field_name, type=field_type)

@@ -18,6 +18,32 @@ from .config import REPO_ROOT, RunnerConfig
 from .schema import TaskResult
 
 
+def _resolve_starting_kernel(
+    config: RunnerConfig, task_id: int, task_path: Path
+) -> str | None:
+    """Locate a reusable starting kernel for a task, or ``None``.
+
+    Looks under ``config.starting_kernel_root`` for the task's artifact key
+    (``<NNN_task>/kernel_function.py``), matching a prior seed run's layout.
+    Returns a string path (JSON-serializable) or ``None``.
+    """
+    if not config.starting_kernel_root:
+        return None
+    root = Path(config.starting_kernel_root).expanduser()
+    if not root.is_absolute():
+        root = REPO_ROOT / root
+    task_key = f"{task_id:03d}_{task_path.stem}"
+    for candidate in (
+        root / task_key / "kernel_function.py",
+        root / task_key / "kernel.py",
+        root / f"{task_key}.py",
+        root / task_path.name,
+    ):
+        if candidate.is_file():
+            return str(candidate.resolve())
+    return None
+
+
 def _memory_enabled_helpers():
     """Import memory helpers lazily so off-mode runs have no import cost."""
     from kernel_memory import integration as memory_integration
@@ -549,60 +575,81 @@ def run_experiment(
         optimization_metadata: dict[str, Any] = {}
         evaluation: dict[str, Any] | None = None
 
-        generation_command = [
-            sys.executable,
-            "-m",
-            "kernelbench_runner.generate_one",
-            "--problem",
-            str(task_path),
-            "--model",
-            config.model,
-            "--candidate-count",
-            str(config.candidate_count),
-            "--cpu-worker-limit",
-            str(config.cpu_worker_limit),
-            "--search-budget",
-            str(config.search_budget),
-            "--llm-timeout-s",
-            str(config.llm_timeout_s),
-            "--test-timeout-s",
-            str(config.agent_test_timeout_s),
-            "--kernel-output",
-            str(kernel_path),
-            "--metadata-output",
-            str(agent_metadata_path),
-            "--seed",
-            str(config.random_seed),
-        ]
-        if not config.generation_project_contract:
-            generation_command.append("--no-project-contract")
-        if (
-            memory_config is not None
-            and memory_config.retrieval_enabled()
-            and child_memory_path is not None
-        ):
-            generation_command.extend(
-                [
-                    "--memory-config",
-                    str(child_memory_path),
-                    "--memory-retrievals-output",
-                    str(generation_retrievals_path),
-                    "--run-id",
-                    run_id,
-                    "--task-id",
-                    str(task_id),
-                    "--task-name",
-                    task_name,
-                ]
-            )
-        generation_code, generation_timed_out = _run_child(
-            generation_command,
-            cwd=REPO_ROOT,
-            env=env,
-            log_path=task_logs / "kernelagent.log",
-            timeout_s=config.generation_timeout_s,
+        reused_start_kernel: str | None = _resolve_starting_kernel(
+            config, task_id, task_path
         )
-        agent_metadata = _read_json(agent_metadata_path)
+        if reused_start_kernel is not None:
+            # Paired experiment: reuse a fixed starting kernel so optimization
+            # arms share identical starting points (isolating the memory factor
+            # from generation variance).
+            import shutil
+
+            shutil.copyfile(reused_start_kernel, kernel_path)
+            generation_code, generation_timed_out = 0, False
+            agent_metadata = {
+                "success": True,
+                "route": "reused_start_kernel",
+                "start_kernel": str(reused_start_kernel),
+            }
+            (task_logs / "kernelagent.log").write_text(
+                f"Reused starting kernel: {reused_start_kernel}\n",
+                encoding="utf-8",
+            )
+        else:
+            generation_command = [
+                sys.executable,
+                "-m",
+                "kernelbench_runner.generate_one",
+                "--problem",
+                str(task_path),
+                "--model",
+                config.model,
+                "--candidate-count",
+                str(config.candidate_count),
+                "--cpu-worker-limit",
+                str(config.cpu_worker_limit),
+                "--search-budget",
+                str(config.search_budget),
+                "--llm-timeout-s",
+                str(config.llm_timeout_s),
+                "--test-timeout-s",
+                str(config.agent_test_timeout_s),
+                "--kernel-output",
+                str(kernel_path),
+                "--metadata-output",
+                str(agent_metadata_path),
+                "--seed",
+                str(config.random_seed),
+            ]
+            if not config.generation_project_contract:
+                generation_command.append("--no-project-contract")
+            if (
+                memory_config is not None
+                and memory_config.retrieval_enabled()
+                and child_memory_path is not None
+            ):
+                generation_command.extend(
+                    [
+                        "--memory-config",
+                        str(child_memory_path),
+                        "--memory-retrievals-output",
+                        str(generation_retrievals_path),
+                        "--run-id",
+                        run_id,
+                        "--task-id",
+                        str(task_id),
+                        "--task-name",
+                        task_name,
+                    ]
+                )
+            generation_code, generation_timed_out = _run_child(
+                generation_command,
+                cwd=REPO_ROOT,
+                env=env,
+                log_path=task_logs / "kernelagent.log",
+                timeout_s=config.generation_timeout_s,
+            )
+            agent_metadata = _read_json(agent_metadata_path)
         agent_success = bool(
             generation_code == 0
             and agent_metadata.get("success")
@@ -801,6 +848,10 @@ def run_experiment(
                 "kernelagent": agent_metadata,
                 "benchmark": evaluation or {},
                 "optimization": optimization_metadata or {},
+                "start_kernel": {
+                    "reused": reused_start_kernel is not None,
+                    "source": reused_start_kernel,
+                },
                 "llm_calls_note": (
                     "KernelAgent does not expose aggregate LLM call counts "
                     "in its current result API"
