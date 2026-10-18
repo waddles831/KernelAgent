@@ -121,6 +121,13 @@ def prepare_inputs(
     Returns:
         Tuple of prepared inputs
     """
+    from kernelbench_runner.fairness import enabled, enforce_runtime, fp32_to_device
+    if enabled():
+        enforce_runtime()
+        inputs = get_inputs()
+        if not isinstance(inputs, (tuple, list)):
+            inputs = (inputs,)
+        return tuple(fp32_to_device(item, device) for item in inputs)
     inputs = get_inputs()
     if not isinstance(inputs, (tuple, list)):
         inputs = (inputs,)
@@ -160,6 +167,16 @@ def prepare_pytorch_model(
     Returns:
         Tuple of (model, inputs) ready for benchmarking
     """
+    from kernelbench_runner.fairness import enabled, enforce_runtime, fp32_to_device
+    if enabled():
+        enforce_runtime()
+        Model, get_inputs, get_init_inputs = load_problem_interface(problem_file)
+        init_inputs = get_init_inputs() if get_init_inputs is not None else []
+        if not isinstance(init_inputs, (tuple, list)):
+            init_inputs = [init_inputs]
+        init_inputs = fp32_to_device(init_inputs, device)
+        model = Model(*init_inputs).to(device=device, dtype=torch.float32).eval()
+        return model, prepare_inputs(get_inputs, device=device, dtype=torch.float32)
     Model, get_inputs, get_init_inputs = load_problem_interface(problem_file)
 
     # Get initialization inputs (e.g., features, eps for RMSNorm)

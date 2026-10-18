@@ -6,6 +6,21 @@ sandbox or a proof of arbitrary code's numerical behavior.
 import ast
 import os
 
+FAIRNESS_PROTOCOL = 'replay-ordered-fp32-ieee-v2'
+PRECISION_POLICY = 'fp32_ieee_v2'
+
+
+def fp32_to_device(value, device):
+    """Preserve structure and integer/bool tensors under the FP32 contract."""
+    import torch
+    if isinstance(value, torch.Tensor):
+        return value.to(device=device, dtype=torch.float32) if value.is_floating_point() else value.to(device=device)
+    if isinstance(value, (list, tuple)):
+        return type(value)(fp32_to_device(item, device) for item in value)
+    if isinstance(value, dict):
+        return {key: fp32_to_device(item, device) for key, item in value.items()}
+    return value
+
 
 PRECISION_INSTRUCTION = (
     '\nEXPERIMENT PRECISION CONTRACT: All floating-point computation must stay '

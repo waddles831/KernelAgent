@@ -420,6 +420,19 @@ This mode implements two controls:
   dynamically constructed code's numeric behavior. Output dtype/tolerance tests
   remain required.
 
+Protocol `replay-ordered-fp32-ieee-v2` additionally pins the optimizer's eager and
+compiled reference inputs/models, isolated candidate benchmark inputs, model
+initialization tensors and NCU profiling wrappers to FP32. Reference timing
+previously defaulted to BF16 inside the optimizer despite FP32 final evaluation;
+v1 runs must not be mixed with v2 runs. The legacy non-fair mode is unchanged.
+Optimization results now include `kernel_changed`,
+`optimizer_speedup_vs_initial`, `runtime_improved` and source hashes.
+`optimized=true` remains a compatibility field meaning the stage returned a
+kernel; it does not mean a faster kernel was found. Internal speedup is
+initial/best optimizer timing, whereas task-result `speedup` is
+`torch.compile`/final candidate under the independent final evaluator. Small
+internal timing gains are not evidence of statistical significance.
+
 Each independent repeat uses a separate cache directory. Never share a cache
 between repeats when estimating variance. Cache files contain response content,
 usage and hashes, not API keys or request prompts. Per-arm

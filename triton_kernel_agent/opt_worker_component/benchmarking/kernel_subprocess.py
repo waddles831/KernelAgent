@@ -32,12 +32,10 @@ import json
 import sys
 from pathlib import Path
 
-from timing import (
-    import_module,
-    load_kernel_function,
-    load_problem_interface,
-    prepare_inputs,
-)
+if __package__:
+    from .timing import import_module, load_kernel_function, load_problem_interface, prepare_inputs
+else:
+    from timing import import_module, load_kernel_function, load_problem_interface, prepare_inputs
 from typing import Any, Callable, Tuple
 
 import torch
@@ -253,6 +251,9 @@ def _load_problem(
     init_inputs = get_init_inputs() if get_init_inputs is not None else []
     if not isinstance(init_inputs, (tuple, list)):
         init_inputs = [init_inputs]
+    from kernelbench_runner.fairness import enabled, fp32_to_device
+    if enabled():
+        init_inputs = fp32_to_device(init_inputs, device)
 
     # Create baseline model if requested
     baseline_model = None
@@ -416,19 +417,14 @@ def _save_results(results: dict[str, Any], path: Path) -> None:
     print(f"Results saved to: {path}")
 
 
-def main():
-    args = _parse_args()
-
-    device = torch.device(args.device)
-    dtype = {
-        "float32": torch.float32,
-        "float16": torch.float16,
-        "bfloat16": torch.bfloat16,
-    }[args.dtype]
-
+def resolve_benchmark_dtype(kernel_file, dtype):
+    from kernelbench_runner.fairness import enabled, check_candidate_file
+    if enabled():
+        check_candidate_file(kernel_file)
+        return torch.float32
     # Auto-detect dtype from kernel source (matches NCU wrapper's dtype inference)
     try:
-        kernel_source = args.kernel.read_text()
+        kernel_source = kernel_file.read_text()
         if "bfloat16" in kernel_source.lower():
             dtype = torch.bfloat16
         elif "float16" in kernel_source.lower() or "half" in kernel_source.lower():
@@ -437,6 +433,19 @@ def main():
             dtype = torch.float32
     except Exception:
         pass
+    return dtype
+
+
+def main():
+    args = _parse_args()
+    device = torch.device(args.device)
+    dtype = resolve_benchmark_dtype(args.kernel, {
+        "float32": torch.float32,
+        "float16": torch.float16,
+        "bfloat16": torch.bfloat16,
+    }[args.dtype])
+
+    from kernelbench_runner.fairness import enabled, PRECISION_POLICY
 
     if not args.quiet:
         print("=" * 80)
@@ -460,6 +469,7 @@ def main():
         "size": args.size,
         "device": str(device),
         "dtype": str(dtype),
+        "precision_policy": PRECISION_POLICY if enabled() else 'legacy',
         "warmup": args.warmup,
         "repeat": args.repeat,
         "kernels": {},

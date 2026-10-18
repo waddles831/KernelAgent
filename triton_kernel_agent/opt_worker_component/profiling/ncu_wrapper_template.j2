@@ -19,10 +19,17 @@ import importlib
 import sys
 import torch
 import inspect
+import os
+_fair_precision = os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1'
+if _fair_precision:
+    from kernelbench_runner.fairness import enforce_runtime, check_candidate_file
+    enforce_runtime()
 sys.path.insert(0, str({{ kernel_file_parent }}))
 sys.path.insert(0, str({{ problem_file_parent }}))
 
 from {{ kernel_module }} import kernel_function
+if _fair_precision:
+    check_candidate_file(inspect.getfile(kernel_function))
 
 _problem_mod = importlib.import_module({{ problem_module | tojson }})
 get_inputs = _problem_mod.get_inputs
@@ -38,6 +45,10 @@ inputs = get_inputs()
 
 # Get additional initialization inputs (e.g., features, eps for RMSNorm)
 init_inputs = get_init_inputs()
+if _fair_precision:
+    from kernelbench_runner.fairness import fp32_to_device
+    inputs = fp32_to_device(inputs, 'cuda')
+    init_inputs = fp32_to_device(init_inputs, 'cuda')
 
 {% if dtype_inference %}
 # Infer required dtype from kernel function signature/docstring
@@ -59,6 +70,8 @@ required_dtype = None
 {% endif %}
 
 # Validate dtype wasn't corrupted by kernel import side effects
+if _fair_precision:
+    required_dtype = torch.float32
 if required_dtype is not None and not isinstance(required_dtype, torch.dtype):
     required_dtype = None
 

@@ -13,10 +13,26 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import hashlib
 from pathlib import Path
 from typing import Any
 
 from .config import REPO_ROOT
+
+
+def optimization_effect(initial_source, best_source, initial_ms, best_ms):
+    """Separate stage completion, source changes and measured internal gain."""
+    def positive(value):
+        return isinstance(value, (float, int)) and math.isfinite(value) and value > 0
+    available = positive(initial_ms) and positive(best_ms)
+    changed = bool(best_source) and best_source != initial_source
+    ratio = initial_ms / best_ms if available else None
+    return {'kernel_changed': changed,
+            'optimizer_speedup_vs_initial': ratio,
+            'runtime_improved': bool(changed and ratio is not None and ratio > 1),
+            'improvement_timing_scope': 'optimizer_internal_not_final_evaluation',
+            'initial_kernel_sha256': hashlib.sha256(initial_source.encode()).hexdigest(),
+            'best_kernel_sha256': hashlib.sha256(best_source.encode()).hexdigest() if best_source else None}
 
 
 _TEST_TEMPLATE = r'''
@@ -243,6 +259,10 @@ def main() -> int:
 
     try:
         initial_kernel = args.kernel.read_text(encoding="utf-8")
+        from .fairness import enabled, check_candidate_file, PRECISION_POLICY
+        if enabled():
+            check_candidate_file(args.kernel)
+            metadata['precision_policy'] = PRECISION_POLICY
         args.log_dir.mkdir(parents=True, exist_ok=True)
         test_source = build_test_source()
         (args.log_dir / "test.py").write_text(test_source, encoding="utf-8")
@@ -286,6 +306,9 @@ def main() -> int:
         )
         metadata.update(_json_safe(result))
         best_kernel = result.get("kernel_code")
+        metadata.update(optimization_effect(
+            initial_kernel, best_kernel, result.get('initial_kernel_time_ms'), result.get('best_time_ms')))
+        metadata['optimization_stage_completed'] = bool(result.get('success') and best_kernel)
         if result.get("success") and best_kernel:
             args.output.write_text(best_kernel, encoding="utf-8")
             metadata["optimized"] = True

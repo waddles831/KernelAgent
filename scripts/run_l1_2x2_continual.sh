@@ -98,6 +98,7 @@ prepare_plan() {
 import json, os, re
 from pathlib import Path
 from kernelbench_runner.config import RunnerConfig
+from kernelbench_runner.fairness import FAIRNESS_PROTOCOL
 
 root = Path(os.environ['KERNELBENCH_PATH']).resolve()
 level = root / 'KernelBench' / 'level1'
@@ -120,7 +121,7 @@ baseline_config = json.loads((baseline / 'config.json').read_text()) if baseline
 gpu_ids = [int(g) for g in os.environ['GPU_IDS'].split(',')] if os.environ['GPU_IDS'] else None
 plan['execution'] = 'parallel-one-arm-per-gpu' if gpu_ids else 'serial'
 fair = os.environ['FAIR_COMPARISON'] == '1'
-plan['fairness_protocol'] = 'replay-ordered-fp32-ieee-v1' if fair else 'legacy'
+plan['fairness_protocol'] = FAIRNESS_PROTOCOL if fair else 'legacy'
 for repeat in range(1, int(os.environ['REPEATS']) + 1):
     for arm_index, (arm, optimize, mode) in enumerate(arms):
         name = f'r{repeat:02d}_{arm}'
