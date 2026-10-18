@@ -75,3 +75,30 @@ def test_stage_success_is_not_improvement(initial, best, changed, improved, rati
     assert result['kernel_changed'] is changed
     assert result['runtime_improved'] is improved
     assert result['optimizer_speedup_vs_initial'] == ratio
+
+
+@pytest.mark.parametrize('compiled', [False, True])
+def test_optimizer_reference_releases_tensor_cache_before_child(monkeypatch, tmp_path, compiled):
+    import weakref
+    from contextlib import nullcontext
+    from triton_kernel_agent.opt_worker_component.benchmarking import benchmark as module
+    monkeypatch.setenv('KERNELAGENT_FAIR_COMPARISON', '1')
+    tensors = []
+    def prepare(**kwargs):
+        value = torch.ones(2)
+        tensors.append(weakref.ref(value))
+        return lambda x: x, (value,)
+    monkeypatch.setattr(module, 'prepare_pytorch_model', prepare)
+    monkeypatch.setattr(module, 'time_with_triton_do_bench', lambda *a, **k: [1.0, 1.0])
+    monkeypatch.setattr(module.torch, 'compile', lambda model: model)
+    monkeypatch.setattr(module.torch.cuda, 'synchronize', lambda: None)
+    cleared = []
+    monkeypatch.setattr(module.torch.cuda, 'empty_cache', lambda: cleared.append(tensors[0]() is None))
+    bench = module.Benchmark.__new__(module.Benchmark)
+    bench.lock_manager = nullcontext()
+    bench.logger = Mock()
+    bench.timing_method, bench.warmup, bench.repeat = 'do_bench', 1, 1
+    method = bench.benchmark_pytorch_compile if compiled else bench.benchmark_pytorch
+    result = method(tmp_path / 'unused.py')
+    assert result['time_ms'] == 1.0
+    assert cleared == [True]

@@ -97,3 +97,32 @@ def test_fair_mode_is_fresh_batch_only(tmp_path):
     env['BASELINE_RUN'] = ''
     result = launch(env)
     assert result.returncode == 0, result.stderr
+
+
+def test_explicit_selection_rejects_missing_task(tmp_path):
+    env = baseline_environment(tmp_path)
+    env.update(BASELINE_RUN='', TASK_IDS='1,3')
+    result = launch(env)
+    assert result.returncode != 0
+    assert 'unavailable' in result.stderr
+
+
+def test_explicit_selection_is_sorted_and_recorded_as_subset(tmp_path):
+    env = baseline_environment(tmp_path)
+    env.update(BASELINE_RUN='', TASK_IDS='2,1')
+    result = launch(env)
+    assert result.returncode == 0, result.stderr
+    assert 'Task IDs: 1,2' in result.stdout
+
+
+def test_pilot_covers_sixteen_fixed_tasks_with_fair_protocol(tmp_path):
+    env = baseline_environment(tmp_path)
+    ids = [1,5,40,42,47,49,63,64,82,83,88,89,95,97,98,99]
+    level = Path(env['KERNELBENCH_PATH']) / 'KernelBench/level1'
+    for task in ids[1:]:
+        (level / f'{task}_task.py').write_text('# fixture\n')
+    result = subprocess.run(['bash', str(ROOT / 'scripts/run_l1_2x2_pilot.sh'), '--dry-run'],
+                            env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count('16 tasks,') == 4
+    assert 'Task IDs: ' + ','.join(map(str, ids)) in result.stdout

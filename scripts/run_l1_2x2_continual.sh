@@ -13,6 +13,7 @@ OPTIMIZATION_ROUNDS="${OPTIMIZATION_ROUNDS:-3}"
 # Reuse an already running/completed O-M- arm when reducing an experiment.
 BASELINE_RUN="${BASELINE_RUN:-}"
 FAIR_COMPARISON="${FAIR_COMPARISON:-0}"
+TASK_IDS="${TASK_IDS:-}"
 SEED="${SEED:-42}"
 MODEL="${MODEL:-deepseek-flash}"
 API_BASE_URL="${API_BASE_URL:-https://api.deepseek.com}"
@@ -45,6 +46,7 @@ GPU sampling is every 60 seconds; launch requires four consecutive quiet
 samples (spanning 3 minutes), <=512MiB, zero utilization, no compute processes.
 FAIR_COMPARISON=1 enables per-repeat shared response replay, ordered candidate
 selection, and the FP32/IEEE candidate contract. Requires a fresh batch.
+TASK_IDS optionally selects explicit comma-separated IDs instead of full L1.
 HELP
       exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
@@ -88,6 +90,7 @@ export OPTIMIZATION_ROUNDS BASELINE_RUN
 export GPU_IDS
 export GPU_WAIT_SECONDS
 export FAIR_COMPARISON
+export TASK_IDS
 BATCH_DIR="$REPO_ROOT/runs/$BATCH_NAME"
 export BATCH_DIR DRY_RUN
 
@@ -108,6 +111,14 @@ ids = sorted(int(p.name.split('_', 1)[0]) for p in level.glob('*.py')
              if re.match(r'^\d+_', p.name))
 if not ids or len(ids) != len(set(ids)):
     raise SystemExit('Missing or duplicate numbered L1 tasks')
+selection = os.environ['TASK_IDS']
+if selection:
+    if not re.fullmatch(r'[1-9][0-9]*(,[1-9][0-9]*)*', selection):
+        raise SystemExit('TASK_IDS must be comma-separated positive integers')
+    requested = [int(value) for value in selection.split(',')]
+    if len(set(requested)) != len(requested) or not set(requested) <= set(ids):
+        raise SystemExit('TASK_IDS contains duplicate or unavailable tasks')
+    ids = sorted(requested)
 batch = Path(os.environ['BATCH_DIR'])
 dry = os.environ['DRY_RUN'] == '1'
 arms = [('o_minus_m_minus', False, 'off'),
@@ -116,6 +127,8 @@ arms = [('o_minus_m_minus', False, 'off'),
         ('o_plus_m_plus', True, 'continual')]
 plan = {'protocol': 'full-l1-continual-2x2', 'task_ids': ids,
         'order': 'ascending task ID', 'paired_starting_kernels': False, 'runs': []}
+if selection:
+    plan['protocol'] = 'representative-l1-continual-2x2'
 baseline = Path(os.environ['BASELINE_RUN']).resolve() if os.environ['BASELINE_RUN'] else None
 baseline_config = json.loads((baseline / 'config.json').read_text()) if baseline else None
 gpu_ids = [int(g) for g in os.environ['GPU_IDS'].split(',')] if os.environ['GPU_IDS'] else None

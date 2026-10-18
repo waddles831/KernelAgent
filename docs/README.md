@@ -386,6 +386,37 @@ over the full trajectory, rather than transfer from a fixed source snapshot.
 
 ### Controlled candidate replay and FP32 precision (opt-in)
 
+For a diagnostic run before committing to full L1, use:
+
+```bash
+bash scripts/run_l1_2x2_pilot.sh --dry-run
+bash scripts/run_l1_2x2_pilot.sh
+```
+
+This fixes the v2 fair protocol, one repeat, one optimization round, and four
+separate GPUs, for 16 tasks x 4 arms = 64 executions. It creates fresh memory
+and a new per-batch response cache. The fixed IDs are:
+
+| IDs | Coverage |
+| --- | --- |
+| 1, 5 | GEMM and elementwise scaling |
+| 40, 42 | LayerNorm and 2D max pooling |
+| 47, 49 | Sum and max reduction |
+| 63, 64 | Standard Conv2d and transposed Conv1d |
+| 82, 83 | Related depthwise convolutions for transfer diagnosis |
+| 88, 89 | GELU and cumulative scan |
+| 95, 97, 98, 99 | Cross entropy, attention, KL divergence, triplet loss |
+
+Tasks retain their original shapes and execute in ascending ID order in each
+arm. Large-tensor cases deliberately exercise memory handling; do not silently
+shrink them or count OOM as incorrect. Fair-mode reference benchmarks release
+their unused CUDA allocator cache before launching isolated candidate work.
+The full launcher also accepts optional `TASK_IDS=1,40,...`; without it, all L1
+tasks are selected. Inspect the pilot's per-arm health, precision metadata,
+source hashes, retrieval logs and optimization gains before launching full L1.
+The pilot does not automatically launch a full experiment after completion:
+successful orchestration alone does not establish optimization benefit.
+
 Legacy single-repeat runs use independent LLM samples and choose the first
 candidate to finish verification. Even the first task, with empty memory, can
 therefore produce very different kernels and speedups. Those differences cannot

@@ -224,6 +224,7 @@ class Benchmark:
                 - time_ms: Mean time in ms
                 - stats: Full timing statistics (mean, std, min, max, all_times, etc.)
         """
+        model = inputs = None
         try:
             with self.lock_manager:
                 model, inputs = prepare_pytorch_model(
@@ -261,6 +262,13 @@ class Benchmark:
             self.logger.error(f"PyTorch baseline benchmark failed: {e}")
             self.logger.error(traceback.format_exc())
             return {"time_ms": float("inf")}
+        finally:
+            from kernelbench_runner.fairness import enabled
+            if enabled():
+                model = inputs = None
+                import gc
+                gc.collect()
+                torch.cuda.empty_cache()
 
     def benchmark_pytorch_compile(
         self,
@@ -282,6 +290,7 @@ class Benchmark:
                 - time_ms: Mean time in ms
                 - stats: Full timing statistics (mean, std, min, max, all_times, etc.)
         """
+        model = inputs = None
         try:
             with self.lock_manager:
                 model, inputs = prepare_pytorch_model(
@@ -326,3 +335,10 @@ class Benchmark:
             self.logger.error(f"PyTorch compile benchmark failed: {e}")
             self.logger.error(traceback.format_exc())
             return {"time_ms": float("inf")}
+        finally:
+            from kernelbench_runner.fairness import enabled
+            if enabled():
+                model = inputs = None
+                import gc
+                gc.collect()
+                torch.cuda.empty_cache()
