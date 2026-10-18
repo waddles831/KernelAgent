@@ -1,4 +1,4 @@
-"""Launch one arm and audit completed results every 15 seconds.
+"""Launch one arm and audit completed results every 60 seconds.
 
 Stops its own runner process group on infrastructure/protocol failures. Ordinary
 candidate correctness failures and OOM remain experiment outcomes, not bugs.
@@ -154,7 +154,7 @@ def main() -> int:
                 previous = len(records)
             if code is not None:
                 return code
-            time.sleep(15)
+            time.sleep(60)
     finally:
         if process.poll() is None:
             stop()

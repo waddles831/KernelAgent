@@ -20,16 +20,19 @@ API_KEY_ENV="${API_KEY_ENV:-DEEPSEEK_API_KEY}"
 BATCH_NAME="${BATCH_NAME:-l1_2x2_$(date -u +%Y%m%dT%H%M%SZ)_$$}"
 DRY_RUN=0
 FOREGROUND=0
+RESUME_PENDING=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --foreground) FOREGROUND=1 ;;
+    --resume-pending) RESUME_PENDING=1 ;;
     -h|--help)
       cat <<'HELP'
 Usage: scripts/run_l1_2x2_continual.sh [--dry-run] [--foreground]
 Default: launch the complete serial workflow in a detached session.
 --dry-run: print the full plan without GPU/model calls or writing artifacts.
 --foreground: run in this shell (useful under a job scheduler).
+--resume-pending: with --foreground, reuse a prepared batch with no started arms.
 Environment: PY, KERNELBENCH_PATH, GPU_ID (0/1/2/3), REPEATS (default 3),
 SEED (default 42), MODEL, API_BASE_URL, API_KEY_ENV, BATCH_NAME.
 OPTIMIZATION_ROUNDS (default 3); BASELINE_RUN may reference an existing
@@ -193,18 +196,25 @@ if (( ! FOREGROUND )); then
 fi
 
 mkdir -p "$BATCH_DIR"
-[[ ! -e "$BATCH_DIR/plan.json" ]] || { echo 'Batch already prepared; use a new BATCH_NAME' >&2; exit 2; }
+if (( RESUME_PENDING )); then
+  [[ -f "$BATCH_DIR/plan.json" && ! -e "$BATCH_DIR/experiments" ]] || {
+    echo 'Resume requires a prepared batch with no started arms' >&2; exit 2;
+  }
+  rm -f "$BATCH_DIR/exit_code"
+else
+  [[ ! -e "$BATCH_DIR/plan.json" ]] || { echo 'Batch already prepared; use a new BATCH_NAME' >&2; exit 2; }
+fi
 trap 'code=$?; echo "$code" >"$BATCH_DIR/exit_code"' EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-prepare_plan
+if (( ! RESUME_PENDING )); then prepare_plan; fi
 
 # Reject an unavailable optimization factor, including NCU permission failures.
 # Checking ncu --version alone would miss ERR_NVGPUCTRPERM.
 command -v nvidia-smi >/dev/null
 command -v ncu >/dev/null
 check_idle() {
-  local state attempt checks=$(( (GPU_WAIT_SECONDS + 4) / 5 ))
+  local state attempt checks=$(( (GPU_WAIT_SECONDS + 59) / 60 ))
   # Utilization is a sampled window and may still include our preceding probe.
   for ((attempt=1; attempt<=checks; attempt++)); do
     state="$(nvidia-smi -i "$GPU_ID" --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits)"
@@ -212,7 +222,7 @@ check_idle() {
       return
     fi
     echo "Waiting for GPU $GPU_ID to become idle ($state), check $attempt/$checks"
-    sleep 5
+    sleep 60
   done
   echo "GPU $GPU_ID remains busy ($state); stopping" >&2
   exit 1

@@ -361,7 +361,7 @@ Artifacts are isolated under `runs/<BATCH_NAME>/`:
 
 Existing outputs are never deleted; use a new batch name for a new launch.
 Each arm is supervised by `scripts/monitor_l1_run.py`, which audits completed
-task results and generation logs every 15 seconds and writes `<run>_health.json`. Recognized API or
+task results and generation logs every 60 seconds and writes `<run>_health.json`. Recognized API or
 dependency failures, memory ingestion errors, invalid passed-task timings,
 mock fallbacks, optimizer errors, task-order mismatches, or three consecutive generation
 failures stop the current runner process group and the batch. Ordinary kernel
