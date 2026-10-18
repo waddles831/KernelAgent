@@ -130,6 +130,16 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
         env["OPENAI_BASE_URL"] = config.api_base_url
     env["OPENAI_MODEL"] = config.model
     env["CUDA_VISIBLE_DEVICES"] = str(config.gpu_id)
+    # Explicit config gates keep running legacy batches on their old protocol.
+    for key in ('KERNELAGENT_FAIR_COMPARISON', 'KERNELAGENT_RESPONSE_CACHE_DIR',
+                'KERNELAGENT_RESPONSE_CACHE_EVENTS'):
+        env.pop(key, None)
+    if config.fair_comparison:
+        env['KERNELAGENT_FAIR_COMPARISON'] = '1'
+        env['KERNELAGENT_RESPONSE_CACHE_DIR'] = str(Path(config.response_cache_dir).resolve())
+        env['KERNELAGENT_RESPONSE_CACHE_EVENTS'] = str(
+            config.resolved_output_root() / config.experiment_name / 'llm_response_cache_events.jsonl')
+        env['TRITON_F32_DEFAULT'] = 'ieee'
     # Reduce allocator fragmentation on memory-heavy L1 tasks (e.g. the
     # 4096x393216 elementwise problems).  Applied to generation, optimization
     # and evaluation children uniformly so both A/B arms see the same setting.

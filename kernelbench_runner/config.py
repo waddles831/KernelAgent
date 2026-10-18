@@ -45,6 +45,8 @@ class RunnerConfig:
     # (seeded float32, allclose 1e-3, output dtype match) instead of an
     # LLM-generated test.
     generation_project_contract: bool = True
+    fair_comparison: bool = False
+    response_cache_dir: str | None = None
     # Paired experiments: reuse fixed starting kernels instead of generating,
     # so optimization arms share identical starting points. Points at a
     # directory containing <NNN_task>/kernel_function.py (e.g. a prior seed
@@ -111,6 +113,11 @@ class RunnerConfig:
         return cls(**data)
 
     def validate(self) -> None:
+        if self.fair_comparison and (
+            not self.response_cache_dir or self.correctness_allow_tf32
+            or not self.generation_project_contract
+        ):
+            raise ValueError('fair_comparison requires response_cache_dir, FP32 reference, and project contract')
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", self.experiment_name):
             raise ValueError(
                 "experiment_name must be 1–80 safe filename characters and "

@@ -375,6 +375,57 @@ cost where recorded. Examine performance by task position as experience grows;
 task-ID order can affect the result. This protocol measures online learning
 over the full trajectory, rather than transfer from a fixed source snapshot.
 
+### Controlled candidate replay and FP32 precision (opt-in)
+
+Legacy single-repeat runs use independent LLM samples and choose the first
+candidate to finish verification. Even the first task, with empty memory, can
+therefore produce very different kernels and speedups. Those differences cannot
+be attributed to memory. Use the following protocol for a new controlled run:
+
+```bash
+FAIR_COMPARISON=1 GPU_IDS=0,1,2,3 REPEATS=1 OPTIMIZATION_ROUNDS=1 \
+  bash scripts/run_l1_2x2_continual.sh
+```
+
+This mode implements two controls:
+
+- **Replay and ordered selection.** All four arms share a response cache at
+  `runs/<batch>/response_cache/r01/`. The key includes the endpoint, provider,
+  model, full messages and sampling/token parameters. A complete batch of four
+  independently sampled responses is cached together under a process lock;
+  concurrent requests reuse that ordered batch rather than collapsing all four
+  candidates into one response. Changed memory context produces a different
+  request and fresh responses. Candidates are verified/refined sequentially in
+  index order, selecting the lowest-index candidate that passes within its
+  budget, rather than the first worker to finish. This may increase wall time
+  if earlier candidates fail. Identical prompts are controlled; different
+  feedback, profile measurements or memory prompts can still diverge.
+- **FP32/IEEE dot contract.** Every request includes the same precision
+  instruction. The candidate source gate rejects FP16/BF16/FP8/FP64 casts/types,
+  explicit non-IEEE or dynamically selected dot precision, precision-default
+  overrides, and inline assembly/scaled-dot shortcuts. The runtime pins
+  `TRITON_F32_DEFAULT=ieee` and disables PyTorch TF32 in contract tests and final
+  evaluation. Generation verification, optimization correctness tests, final
+  generated source and final evaluation all apply the gate. This is a source
+  contract for ordinary generated Python/Triton, not a proof of arbitrary
+  dynamically constructed code's numeric behavior. Output dtype/tolerance tests
+  remain required.
+
+Each independent repeat uses a separate cache directory. Never share a cache
+between repeats when estimating variance. Cache files contain response content,
+usage and hashes, not API keys or request prompts. Per-arm
+`llm_response_cache_events.jsonl` records cache hits, original token usage and
+actual API-call counts; cached original token usage is not a new billed call.
+Config fields `fair_comparison` / `response_cache_dir` and plan field
+`fairness_protocol` record the protocol. CLI equivalents are `--fair-comparison`
+and `--response-cache-dir`; use the same directory across arms of one replicate.
+The replay-enabled OpenAI-compatible provider is required for this protocol.
+
+The default is off. Enabling it requires a fresh batch; existing legacy baseline
+reuse is disallowed. Running batches retain their recorded legacy settings and
+are not retroactively changed. A single controlled repeat remains exploratory:
+independent repeats and GPU rotation are still needed to assess robust benefit.
+
 ### Frozen-memory 2x2 (held-out transfer ablation)
 
 The factors are `O` = hardware-guided optimization (`--optimize`, needs NCU) and

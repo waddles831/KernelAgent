@@ -45,6 +45,7 @@ from .config import OrchestratorConfig, new_run_id
 from .orchestrator import Orchestrator
 from .paths import ensure_abs_regular_file, make_run_dirs, PathSafetyError
 from .event_adapter import EventAdapter
+import os
 from triton_kernel_agent.platform_config import get_platform_choices
 
 from utils.providers import get_model_provider
@@ -263,7 +264,7 @@ def extract_subgraphs_to_json(
     Uses EventAdapter for OpenAI, otherwise Provider inferface
     """
     provider = get_model_provider(model_name)
-    if provider.name != "openai":
+    if provider.name != "openai" or os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system},
             {"role": "user", "content": user},

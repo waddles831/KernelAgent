@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from datetime import datetime
 import logging
+import os
 from contextlib import contextmanager
 
 
@@ -178,6 +179,29 @@ class WorkerManager:
                 process.start()
                 self.workers.append(process)
                 self.logger.info(f"Started worker {i}")
+                if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+                    # Stable candidate index, never scheduler completion order.
+                    # Only one GPU verifier/refiner runs at a time in this mode.
+                    ordered_result = None
+                    while process.is_alive():
+                        try:
+                            ordered_result = self.result_queue.get(timeout=1.0)
+                            break
+                        except queue.Empty:
+                            continue
+                    if ordered_result is None:
+                        try:
+                            ordered_result = self.result_queue.get(timeout=1.0)
+                        except queue.Empty:
+                            pass
+                    process.join(timeout=5.0)
+                    if process.is_alive():
+                        process.terminate()
+                        process.join(timeout=5.0)
+                    if ordered_result and ordered_result['success']:
+                        self.logger.info('Ordered selection: worker %s succeeded', i)
+                        return ordered_result
+                    continue
 
             # Wait for any worker to succeed or all to finish
             successful_result = None

@@ -78,6 +78,8 @@ class TritonKernelAgent:
                 f"Initialized provider '{self.provider.name}' for model '{self.model_name}'"
             )
         except ValueError as e:
+            if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+                raise
             # Will be handled in setup_logging, just store the error for now
             self._provider_error = str(e)
 

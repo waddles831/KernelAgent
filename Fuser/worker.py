@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from .config import WorkerConfig
 from .event_adapter import EventAdapter
+import os
 from .prompting import render_prompt, SYSTEM_PROMPT
 from .code_extractor import extract_single_python_file, sha256_of_code
 from .runner import run_candidate
@@ -126,7 +127,7 @@ class Worker:
             Uses EventAdapter for OpenAI otherwise Provider inferface
             """
             provider = get_model_provider(self.cfg.model)
-            if provider.name != "openai":
+            if provider.name != "openai" or os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
                 # Call LLM directly using provider
                 messages: list[dict[str, str]] = [
                     {"role": "system", "content": SYSTEM_PROMPT},

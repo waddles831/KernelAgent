@@ -61,6 +61,10 @@ def main():
         reference_source = handle.read()
     with open("kernel.py", encoding="utf-8") as handle:
         kernel_source = handle.read()
+    import os
+    if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+        from kernelbench_runner.fairness import check_candidate_file
+        check_candidate_file('kernel.py')
 
     _seed_all(seed)
     reference_model = problem.Model(*init_inputs).to(device=device, dtype=torch.float32)

@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from typing import Any
 from .base import BaseProvider, LLMResponse
 from .env_config import configure_proxy_environment
+from .response_cache import replay_responses
 
 try:
     from openai import OpenAI
@@ -60,6 +61,14 @@ class OpenAICompatibleProvider(BaseProvider):
     def get_response(
         self, model_name: str, messages: list[dict[str, str]], **kwargs
     ) -> LLMResponse:
+        params = self._build_api_params(model_name, messages, **kwargs)
+        endpoint = str(getattr(self.client, 'base_url', '') or self.base_url or '')
+        return replay_responses(endpoint, self.name, params,
+                                lambda: [self._get_response_uncached(model_name, messages, **kwargs)])[0]
+
+    def _get_response_uncached(
+        self, model_name: str, messages: list[dict[str, str]], **kwargs
+    ) -> LLMResponse:
         """Get single response."""
         if not self.is_available():
             raise RuntimeError(f"{self.name} client not available")
@@ -83,6 +92,14 @@ class OpenAICompatibleProvider(BaseProvider):
     def get_multiple_responses(
         self, model_name: str, messages: list[dict[str, str]], n: int = 1, **kwargs
     ) -> list[LLMResponse]:
+        params = self._build_api_params(model_name, messages, n=n, **kwargs)
+        endpoint = str(getattr(self.client, 'base_url', '') or self.base_url or '')
+        return replay_responses(endpoint, self.name, params,
+                                lambda: self._get_multiple_uncached(model_name, messages, n=n, **kwargs))
+
+    def _get_multiple_uncached(
+        self, model_name: str, messages: list[dict[str, str]], n: int = 1, **kwargs
+    ) -> list[LLMResponse]:
         """Get multiple responses using n parameter."""
         if not self.is_available():
             raise RuntimeError(f"{self.name} client not available")
@@ -92,7 +109,7 @@ class OpenAICompatibleProvider(BaseProvider):
         endpoint = str(getattr(self.client, 'base_url', '') or self.base_url or '')
         if n > 1 and urlparse(endpoint).hostname == 'api.deepseek.com':
             with ThreadPoolExecutor(max_workers=min(n, 4)) as pool:
-                futures = [pool.submit(self.get_response, model_name, messages, **kwargs)
+                futures = [pool.submit(self._get_response_uncached, model_name, messages, **kwargs)
                            for _ in range(n)]
                 return [future.result() for future in futures]
 
@@ -123,6 +140,9 @@ class OpenAICompatibleProvider(BaseProvider):
             "model": model_name,
             "messages": messages,
         }
+        if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+            from kernelbench_runner.fairness import PRECISION_INSTRUCTION
+            params['messages'] = [{'role': 'system', 'content': PRECISION_INSTRUCTION}] + list(messages)
 
         # GPT-5 and o-series models pin their own sampling behaviour
         if not (model_name.startswith("gpt-5") or model_name.startswith("o")):

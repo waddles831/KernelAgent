@@ -125,6 +125,10 @@ def _compare(reference, candidate, path="output"):
 
 
 def main():
+    import os
+    if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+        from kernelbench_runner.fairness import check_candidate_file
+        check_candidate_file('kernel.py')
     if not torch.cuda.is_available():
         print("FAIL: CUDA unavailable")
         return 1

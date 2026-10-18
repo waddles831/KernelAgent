@@ -183,6 +183,8 @@ class VerificationWorker:
         try:
             self.provider = get_model_provider(self.openai_model)
         except ValueError as e:
+            if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+                raise
             # Provider not available, will use mock mode
             self.logger.warning(f"Provider not available: {e}")
 
@@ -332,6 +334,11 @@ class VerificationWorker:
             Tuple of (success, stdout, stderr)
         """
         try:
+            from kernelbench_runner.fairness import check_candidate_file
+            try:
+                check_candidate_file(self.workdir / 'kernel.py')
+            except (ValueError, SyntaxError) as exc:
+                return False, '', str(exc)
             for test_file in self.test_files:
                 if not test_file.exists():
                     continue

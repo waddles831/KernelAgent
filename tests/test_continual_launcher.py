@@ -86,3 +86,14 @@ def test_runner_accepts_four_card_allocation(gpu):
 def test_runner_rejects_out_of_allocation_gpu(gpu):
     with pytest.raises(ValueError, match='gpu_id'):
         RunnerConfig(gpu_id=gpu).validate()
+
+
+def test_fair_mode_is_fresh_batch_only(tmp_path):
+    env = baseline_environment(tmp_path)
+    env['FAIR_COMPARISON'] = '1'
+    result = launch(env)
+    assert result.returncode != 0
+    assert 'cannot reuse' in result.stderr
+    env['BASELINE_RUN'] = ''
+    result = launch(env)
+    assert result.returncode == 0, result.stderr

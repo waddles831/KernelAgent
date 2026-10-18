@@ -174,6 +174,13 @@ def main() -> int:
             if isinstance(composition, dict):
                 metadata["iterations"] = composition.get("rounds")
         if result.kernel_code:
+            import os
+            if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+                from .fairness import validate_fp32_source
+                validate_fp32_source(result.kernel_code)
+                metadata['fairness'] = {'candidate_selection': 'lowest_passing_index',
+                                        'precision': 'fp32_ieee_v1',
+                                        'cache_dir': os.environ.get('KERNELAGENT_RESPONSE_CACHE_DIR')}
             args.kernel_output.parent.mkdir(parents=True, exist_ok=True)
             args.kernel_output.write_text(result.kernel_code, encoding="utf-8")
             metadata["kernel_output"] = str(args.kernel_output.resolve())

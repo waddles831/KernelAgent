@@ -12,6 +12,7 @@ REPEATS="${REPEATS:-3}"
 OPTIMIZATION_ROUNDS="${OPTIMIZATION_ROUNDS:-3}"
 # Reuse an already running/completed O-M- arm when reducing an experiment.
 BASELINE_RUN="${BASELINE_RUN:-}"
+FAIR_COMPARISON="${FAIR_COMPARISON:-0}"
 SEED="${SEED:-42}"
 MODEL="${MODEL:-deepseek-flash}"
 API_BASE_URL="${API_BASE_URL:-https://api.deepseek.com}"
@@ -37,6 +38,8 @@ Each repeat runs all four arms; every continual store starts empty.
 GPU_IDS=0,1,2,3 assigns one arm per GPU and runs the four arms concurrently.
 This mode requires REPEATS=1 and no BASELINE_RUN.
 GPU_WAIT_SECONDS sets the maximum idle wait per check (default 60 seconds).
+FAIR_COMPARISON=1 enables per-repeat shared response replay, ordered candidate
+selection, and the FP32/IEEE candidate contract. Requires a fresh batch.
 HELP
       exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
@@ -66,6 +69,9 @@ fi
 [[ -z "$BASELINE_RUN" || "$REPEATS" == 1 ]] || {
   echo 'BASELINE_RUN requires REPEATS=1' >&2; exit 2;
 }
+[[ "$FAIR_COMPARISON" =~ ^[01]$ && ( "$FAIR_COMPARISON" == 0 || -z "$BASELINE_RUN" ) ]] || {
+  echo 'FAIR_COMPARISON must be 0 or 1 and cannot reuse a legacy baseline' >&2; exit 2;
+}
 [[ "$BATCH_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$ ]] || {
   echo 'BATCH_NAME must be 1–60 safe filename characters' >&2; exit 2;
 }
@@ -76,6 +82,7 @@ export PY KERNELBENCH_PATH GPU_ID REPEATS SEED MODEL API_BASE_URL API_KEY_ENV BA
 export OPTIMIZATION_ROUNDS BASELINE_RUN
 export GPU_IDS
 export GPU_WAIT_SECONDS
+export FAIR_COMPARISON
 BATCH_DIR="$REPO_ROOT/runs/$BATCH_NAME"
 export BATCH_DIR DRY_RUN
 
@@ -107,6 +114,8 @@ baseline = Path(os.environ['BASELINE_RUN']).resolve() if os.environ['BASELINE_RU
 baseline_config = json.loads((baseline / 'config.json').read_text()) if baseline else None
 gpu_ids = [int(g) for g in os.environ['GPU_IDS'].split(',')] if os.environ['GPU_IDS'] else None
 plan['execution'] = 'parallel-one-arm-per-gpu' if gpu_ids else 'serial'
+fair = os.environ['FAIR_COMPARISON'] == '1'
+plan['fairness_protocol'] = 'replay-ordered-fp32-ieee-v1' if fair else 'legacy'
 for repeat in range(1, int(os.environ['REPEATS']) + 1):
     for arm_index, (arm, optimize, mode) in enumerate(arms):
         name = f'r{repeat:02d}_{arm}'
@@ -122,6 +131,8 @@ for repeat in range(1, int(os.environ['REPEATS']) + 1):
                       memory_dir=str(batch / 'memory' / name),
                       memory_snapshot_dir=None, memory_snapshot_label=None,
                       memory_record_generation_traces=True, starting_kernel_root=None)
+        config.update(fair_comparison=fair, response_cache_dir=(
+            str(batch / 'response_cache' / f'r{repeat:02d}') if fair else None))
         RunnerConfig(**config).validate()
         if baseline and arm == 'o_minus_m_minus':
             # Preserve evaluator/generation budgets and task order across arms.
@@ -130,6 +141,7 @@ for repeat in range(1, int(os.environ['REPEATS']) + 1):
                         'cpu_worker_limit', 'num_correct_trials', 'benchmark_warmup_ms',
                         'benchmark_rep_ms', 'correctness_allow_tf32',
                         'generation_project_contract', 'generation_timeout_s',
+                        'fair_comparison',
                         'llm_timeout_s', 'agent_test_timeout_s', 'evaluation_timeout_s',
                         'gpu_arch')
             defaults = RunnerConfig().public_dict()

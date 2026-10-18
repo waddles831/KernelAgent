@@ -121,6 +121,10 @@ def get_model_provider(
     for provider_class in providers_to_try:
         provider = _get_or_create_provider(provider_class)
         if provider.is_available():
+            if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+                from .openai_base import OpenAICompatibleProvider
+                if not isinstance(provider, OpenAICompatibleProvider):
+                    raise ValueError('Fair comparison requires the replay-enabled OpenAI-compatible provider')
             return provider
 
     # No provider was available

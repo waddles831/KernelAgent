@@ -296,6 +296,10 @@ def main() -> int:
         phase = "load_problem"
         problem_path = args.problem.resolve()
         candidate_path = args.modelnew.resolve()
+        from .fairness import check_candidate_file
+        check_candidate_file(candidate_path)
+        if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+            payload['metadata']['precision_policy']['candidate_contract'] = 'fp32_ieee_v1'
         payload["metadata"]["problem_sha256"] = hashlib.sha256(
             problem_path.read_bytes()
         ).hexdigest()
