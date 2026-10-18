@@ -6,6 +6,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="${PY:-/data/root/venvs/kernelagent/bin/python3.10}"
 KERNELBENCH_PATH="${KERNELBENCH_PATH:-$REPO_ROOT/../KernelBench}"
 GPU_ID="${GPU_ID:-0}"
+GPU_IDS="${GPU_IDS:-}"
+GPU_WAIT_SECONDS="${GPU_WAIT_SECONDS:-60}"
 REPEATS="${REPEATS:-3}"
 OPTIMIZATION_ROUNDS="${OPTIMIZATION_ROUNDS:-3}"
 # Reuse an already running/completed O-M- arm when reducing an experiment.
@@ -27,22 +29,39 @@ Usage: scripts/run_l1_2x2_continual.sh [--dry-run] [--foreground]
 Default: launch the complete serial workflow in a detached session.
 --dry-run: print the full plan without GPU/model calls or writing artifacts.
 --foreground: run in this shell (useful under a job scheduler).
-Environment: PY, KERNELBENCH_PATH, GPU_ID (0/1), REPEATS (default 3),
+Environment: PY, KERNELBENCH_PATH, GPU_ID (0/1/2/3), REPEATS (default 3),
 SEED (default 42), MODEL, API_BASE_URL, API_KEY_ENV, BATCH_NAME.
 OPTIMIZATION_ROUNDS (default 3); BASELINE_RUN may reference an existing
 O-M- run directory for REPEATS=1. Only the other three arms are then launched.
 Each repeat runs all four arms; every continual store starts empty.
+GPU_IDS=0,1,2,3 assigns one arm per GPU and runs the four arms concurrently.
+This mode requires REPEATS=1 and no BASELINE_RUN.
+GPU_WAIT_SECONDS sets the maximum idle wait per check (default 60 seconds).
 HELP
       exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
-[[ "$GPU_ID" =~ ^[01]$ ]] || { echo 'GPU_ID must be 0 or 1' >&2; exit 2; }
+[[ "$GPU_ID" =~ ^[0-3]$ ]] || { echo 'GPU_ID must be 0, 1, 2 or 3' >&2; exit 2; }
+if [[ -n "$GPU_IDS" ]]; then
+  [[ "$GPU_IDS" =~ ^[0-3],[0-3],[0-3],[0-3]$ && "$REPEATS" == 1 && -z "$BASELINE_RUN" ]] || {
+    echo 'GPU_IDS requires four distinct IDs (0–3), REPEATS=1, and no BASELINE_RUN' >&2; exit 2;
+  }
+  IFS=, read -r -a ARM_GPUS <<<"$GPU_IDS"
+  [[ "$(printf '%s\n' "${ARM_GPUS[@]}" | sort -u | wc -l)" == 4 ]] || {
+    echo 'GPU_IDS must be distinct' >&2; exit 2;
+  }
+else
+  ARM_GPUS=("$GPU_ID")
+fi
 [[ "$REPEATS" =~ ^[1-9][0-9]*$ && "$SEED" =~ ^[0-9]+$ ]] || {
   echo 'REPEATS must be positive; SEED must be nonnegative' >&2; exit 2;
 }
 [[ "$OPTIMIZATION_ROUNDS" =~ ^[1-9][0-9]*$ ]] || {
   echo 'OPTIMIZATION_ROUNDS must be positive' >&2; exit 2;
+}
+[[ "$GPU_WAIT_SECONDS" =~ ^[1-9][0-9]*$ ]] || {
+  echo 'GPU_WAIT_SECONDS must be positive' >&2; exit 2;
 }
 [[ -z "$BASELINE_RUN" || "$REPEATS" == 1 ]] || {
   echo 'BASELINE_RUN requires REPEATS=1' >&2; exit 2;
@@ -55,6 +74,8 @@ cd "$REPO_ROOT"
 export LITELLM_LOCAL_MODEL_COST_MAP="${LITELLM_LOCAL_MODEL_COST_MAP:-True}"
 export PY KERNELBENCH_PATH GPU_ID REPEATS SEED MODEL API_BASE_URL API_KEY_ENV BATCH_NAME
 export OPTIMIZATION_ROUNDS BASELINE_RUN
+export GPU_IDS
+export GPU_WAIT_SECONDS
 BATCH_DIR="$REPO_ROOT/runs/$BATCH_NAME"
 export BATCH_DIR DRY_RUN
 
@@ -84,14 +105,17 @@ plan = {'protocol': 'full-l1-continual-2x2', 'task_ids': ids,
         'order': 'ascending task ID', 'paired_starting_kernels': False, 'runs': []}
 baseline = Path(os.environ['BASELINE_RUN']).resolve() if os.environ['BASELINE_RUN'] else None
 baseline_config = json.loads((baseline / 'config.json').read_text()) if baseline else None
+gpu_ids = [int(g) for g in os.environ['GPU_IDS'].split(',')] if os.environ['GPU_IDS'] else None
+plan['execution'] = 'parallel-one-arm-per-gpu' if gpu_ids else 'serial'
 for repeat in range(1, int(os.environ['REPEATS']) + 1):
-    for arm, optimize, mode in arms:
+    for arm_index, (arm, optimize, mode) in enumerate(arms):
         name = f'r{repeat:02d}_{arm}'
         config = json.loads(Path('configs/memory_control_off.json').read_text())
         config.update(experiment_name=name, kernelbench_path=str(root),
                       output_root=str(batch / 'experiments'),
                       model=os.environ['MODEL'], api_base_url=os.environ['API_BASE_URL'],
-                      api_key_env=os.environ['API_KEY_ENV'], gpu_id=int(os.environ['GPU_ID']),
+                      api_key_env=os.environ['API_KEY_ENV'],
+                      gpu_id=gpu_ids[arm_index] if gpu_ids else int(os.environ['GPU_ID']),
                       random_seed=int(os.environ['SEED']) + repeat - 1,
                       task_ids=ids, task_range=None, optimize=optimize, memory_mode=mode,
                       optimization_rounds=int(os.environ['OPTIMIZATION_ROUNDS']),
@@ -124,9 +148,10 @@ for repeat in range(1, int(os.environ['REPEATS']) + 1):
             continue
         path = batch / 'configs' / f'{name}.json'
         plan['runs'].append({'name': name, 'config': str(path), 'optimize': optimize,
-                             'memory_mode': mode, 'seed': config['random_seed']})
+                             'memory_mode': mode, 'seed': config['random_seed'],
+                             'gpu_id': config['gpu_id']})
         print(f'{name}: {len(ids)} tasks, optimize={optimize}, memory={mode}, '
-              f'seed={config["random_seed"]}')
+              f'seed={config["random_seed"]}, gpu={config["gpu_id"]}')
         if not dry:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(config, indent=2) + '\n')
@@ -167,20 +192,19 @@ prepare_plan
 command -v nvidia-smi >/dev/null
 command -v ncu >/dev/null
 check_idle() {
-  local state attempt
+  local state attempt checks=$(( (GPU_WAIT_SECONDS + 4) / 5 ))
   # Utilization is a sampled window and may still include our preceding probe.
-  for ((attempt=1; attempt<=12; attempt++)); do
+  for ((attempt=1; attempt<=checks; attempt++)); do
     state="$(nvidia-smi -i "$GPU_ID" --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits)"
     if awk -F, '$1+0 <= 100 && $2+0 == 0 {ok=1} END {exit !ok}' <<<"$state"; then
       return
     fi
-    echo "Waiting for GPU $GPU_ID to settle ($state), check $attempt/12"
+    echo "Waiting for GPU $GPU_ID to become idle ($state), check $attempt/$checks"
     sleep 5
   done
   echo "GPU $GPU_ID remains busy ($state); stopping" >&2
   exit 1
 }
-check_idle
 cat >"$BATCH_DIR/ncu_probe.py" <<'PY'
 import torch, triton
 assert torch.cuda.is_available(), 'CUDA unavailable'
@@ -189,20 +213,25 @@ y = x @ x
 torch.cuda.synchronize()
 print('Torch', torch.__version__, 'Triton', triton.__version__)
 PY
-CUDA_VISIBLE_DEVICES="$GPU_ID" ncu --set basic --target-processes all \
-  "$PY" "$BATCH_DIR/ncu_probe.py" >"$BATCH_DIR/ncu_preflight.log" 2>&1 || {
-    echo "NCU preflight failed; see $BATCH_DIR/ncu_preflight.log" >&2; exit 1;
-  }
-if rg -q 'ERR_|No kernels were profiled' "$BATCH_DIR/ncu_preflight.log"; then
-  echo "NCU did not profile successfully; see $BATCH_DIR/ncu_preflight.log" >&2
-  exit 1
+preflight_gpu() {
+  check_idle
+  CUDA_VISIBLE_DEVICES="$GPU_ID" ncu --set basic --target-processes all \
+    "$PY" "$BATCH_DIR/ncu_probe.py" >"$BATCH_DIR/ncu_preflight_gpu${GPU_ID}.log" 2>&1 || {
+      echo "NCU preflight failed on GPU $GPU_ID" >&2; exit 1;
+    }
+  if rg -q 'ERR_|No kernels were profiled' "$BATCH_DIR/ncu_preflight_gpu${GPU_ID}.log"; then
+    echo "NCU did not profile successfully on GPU $GPU_ID" >&2
+    exit 1
+  fi
+}
+if [[ -z "$GPU_IDS" ]]; then
+  preflight_gpu
 fi
 
-for ((repeat=1; repeat<=REPEATS; repeat++)); do
-  for arm in o_minus_m_minus o_minus_m_plus o_plus_m_minus o_plus_m_plus; do
-    if [[ -n "$BASELINE_RUN" && "$arm" == o_minus_m_minus ]]; then
-      echo "Reusing existing baseline: $BASELINE_RUN"
-      continue
+run_arm() {
+    local arm="$1" name
+    if [[ -n "$GPU_IDS" ]]; then
+      preflight_gpu
     fi
     printf -v name 'r%02d_%s' "$repeat" "$arm"
     check_idle
@@ -215,7 +244,29 @@ for ((repeat=1; repeat<=REPEATS; repeat++)); do
         >"$BATCH_DIR/${name}_memory_report.log" 2>&1
     fi
     echo "[$(date -u +%FT%TZ)] Finished $name"
+}
+for ((repeat=1; repeat<=REPEATS; repeat++)); do
+  arm_index=0
+  arm_pids=()
+  for arm in o_minus_m_minus o_minus_m_plus o_plus_m_minus o_plus_m_plus; do
+    if [[ -n "$BASELINE_RUN" && "$arm" == o_minus_m_minus ]]; then
+      echo "Reusing existing baseline: $BASELINE_RUN"
+      continue
+    fi
+    if [[ -n "$GPU_IDS" ]]; then
+      GPU_ID="${ARM_GPUS[$arm_index]}"
+      run_arm "$arm" &
+      arm_pids+=("$!")
+      arm_index=$((arm_index + 1))
+    else
+      run_arm "$arm"
+    fi
   done
+  failed=0
+  for arm_pid in "${arm_pids[@]}"; do
+    if ! wait "$arm_pid"; then failed=1; fi
+  done
+  (( failed == 0 )) || { echo 'One or more arms stopped; inspect health reports' >&2; exit 1; }
 done
 "$PY" -m kernelbench_runner.memory_cli inspect-runs \
   --output-root "$BATCH_DIR/experiments" --output "$BATCH_DIR/coverage.json" \

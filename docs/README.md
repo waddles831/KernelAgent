@@ -21,7 +21,7 @@ Related docs:
 | Python interpreter | `/data/root/venvs/kernelagent/bin/python3.10` |
 | Python / Torch / Triton | 3.10.12 / `2.9.1+cu126` / `3.5.1` |
 | GPUs | 4 × NVIDIA A30 (compute cap 8.0), driver 535.86.10, CUDA 12.2 |
-| GPUs allowed by the runner | `--gpu-id 0` or `1` only (mapped to `CUDA_VISIBLE_DEVICES`) |
+| GPUs allowed by the runner | `--gpu-id 0`, `1`, `2` or `3` (mapped to `CUDA_VISIBLE_DEVICES`) |
 
 There is **no activated virtualenv by default** in a fresh shell. `python3.10`
 resolves to `/usr/bin/python3.10` (no torch/triton). Always call the venv
@@ -294,8 +294,8 @@ GPU_ID=1 REPEATS=3 SEED=42 BATCH_NAME=l1_continual_trial \
   bash scripts/run_l1_2x2_continual.sh
 ```
 
-Environment overrides: `PY`, `KERNELBENCH_PATH`, `GPU_ID` (0 or 1), `REPEATS`,
-`OPTIMIZATION_ROUNDS`, `BASELINE_RUN`, `SEED`, `MODEL`, `API_BASE_URL`,
+Environment overrides: `PY`, `KERNELBENCH_PATH`, `GPU_ID` (0–3), `GPU_IDS`, `REPEATS`,
+`OPTIMIZATION_ROUNDS`, `BASELINE_RUN`, `GPU_WAIT_SECONDS`, `SEED`, `MODEL`, `API_BASE_URL`,
 `API_KEY_ENV`, `BATCH_NAME`. Defaults use the
 venv interpreter and DeepSeek server settings above. Key values stay in `.env`
 or the environment; generated configs contain only the key variable name.
@@ -324,6 +324,23 @@ three-repeat workflow cannot launch unwanted arms later. Monitor the retained
 baseline separately; the new batch's exit status and coverage report describe
 only its three newly scheduled arms. When using a second GPU, retain the device
 IDs in reporting; GPU-to-GPU differences can affect measured performance.
+
+To restart all four arms from scratch on the four A30 cards:
+
+```bash
+GPU_IDS=0,1,2,3 REPEATS=1 OPTIMIZATION_ROUNDS=1 \
+  bash scripts/run_l1_2x2_continual.sh
+```
+
+GPU IDs are assigned in arm order: O- M-, O- M+, O+ M-, O+ M+.
+The four arms run concurrently, with 100 tasks processed sequentially inside
+each arm. This mode requires four distinct IDs, one repeat, and no reused
+baseline. Each arm checks/profiles its own GPU independently and keeps its configs,
+logs and memory isolated. All arms retain the same seed, task order, candidate
+count and correctness budget; record the GPU assignment when reporting results.
+If a card is occupied, its arm waits up to `GPU_WAIT_SECONDS` (default 60)
+without blocking other arms. For a shared server, set e.g.
+`GPU_WAIT_SECONDS=86400` to allow up to a day for a selected card to become idle.
 
 The workflow checks that the selected GPU is idle before each arm and runs a
 real NCU profiling probe before any model calls. If NCU is absent or counters

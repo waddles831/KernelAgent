@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import pytest
+from kernelbench_runner.config import RunnerConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,3 +56,33 @@ def test_reuse_requires_single_repeat(tmp_path):
     result = launch(env)
     assert result.returncode != 0
     assert 'requires REPEATS=1' in result.stderr
+
+
+def test_parallel_four_gpu_mapping(tmp_path):
+    env = baseline_environment(tmp_path)
+    env['BASELINE_RUN'] = ''
+    env['GPU_IDS'] = '0,1,2,3'
+    result = launch(env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count('2 tasks,') == 4
+    for gpu in range(4):
+        assert f'gpu={gpu}' in result.stdout
+
+
+def test_parallel_rejects_duplicate_gpu(tmp_path):
+    env = baseline_environment(tmp_path)
+    env.update(BASELINE_RUN='', GPU_IDS='0,1,1,3')
+    result = launch(env)
+    assert result.returncode != 0
+    assert 'distinct' in result.stderr
+
+
+@pytest.mark.parametrize('gpu', [0, 1, 2, 3])
+def test_runner_accepts_four_card_allocation(gpu):
+    RunnerConfig(gpu_id=gpu).validate()
+
+
+@pytest.mark.parametrize('gpu', [-1, 4])
+def test_runner_rejects_out_of_allocation_gpu(gpu):
+    with pytest.raises(ValueError, match='gpu_id'):
+        RunnerConfig(gpu_id=gpu).validate()

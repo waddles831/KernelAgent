@@ -120,8 +120,8 @@ class RunnerConfig:
             raise ValueError("model must not be empty")
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.api_key_env):
             raise ValueError("api_key_env must be an environment variable name")
-        if self.gpu_id not in (0, 1):
-            raise ValueError("gpu_id must be 0 or 1 for the two-GPU server allocation")
+        if self.gpu_id not in (0, 1, 2, 3):
+            raise ValueError("gpu_id must be 0, 1, 2 or 3 for the four-GPU server allocation")
         if not 1 <= self.cpu_worker_limit <= 80:
             raise ValueError("cpu_worker_limit must be between 1 and 80")
         if not 1 <= self.candidate_count <= self.cpu_worker_limit:
