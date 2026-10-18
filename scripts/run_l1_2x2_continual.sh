@@ -7,7 +7,7 @@ PY="${PY:-/data/root/venvs/kernelagent/bin/python3.10}"
 KERNELBENCH_PATH="${KERNELBENCH_PATH:-$REPO_ROOT/../KernelBench}"
 GPU_ID="${GPU_ID:-0}"
 GPU_IDS="${GPU_IDS:-}"
-GPU_WAIT_SECONDS="${GPU_WAIT_SECONDS:-60}"
+GPU_WAIT_SECONDS="${GPU_WAIT_SECONDS:-600}"
 REPEATS="${REPEATS:-3}"
 OPTIMIZATION_ROUNDS="${OPTIMIZATION_ROUNDS:-3}"
 # Reuse an already running/completed O-M- arm when reducing an experiment.
@@ -40,7 +40,9 @@ O-M- run directory for REPEATS=1. Only the other three arms are then launched.
 Each repeat runs all four arms; every continual store starts empty.
 GPU_IDS=0,1,2,3 assigns one arm per GPU and runs the four arms concurrently.
 This mode requires REPEATS=1 and no BASELINE_RUN.
-GPU_WAIT_SECONDS sets the maximum idle wait per check (default 60 seconds).
+GPU_WAIT_SECONDS sets the maximum idle wait per check (default 600 seconds).
+GPU sampling is every 60 seconds; launch requires four consecutive quiet
+samples (spanning 3 minutes), <=512MiB, zero utilization, no compute processes.
 FAIR_COMPARISON=1 enables per-repeat shared response replay, ordered candidate
 selection, and the FP32/IEEE candidate contract. Requires a fresh batch.
 HELP
@@ -214,18 +216,8 @@ if (( ! RESUME_PENDING )); then prepare_plan; fi
 command -v nvidia-smi >/dev/null
 command -v ncu >/dev/null
 check_idle() {
-  local state attempt checks=$(( (GPU_WAIT_SECONDS + 59) / 60 ))
-  # Utilization is a sampled window and may still include our preceding probe.
-  for ((attempt=1; attempt<=checks; attempt++)); do
-    state="$(nvidia-smi -i "$GPU_ID" --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits)"
-    if awk -F, '$1+0 <= 100 && $2+0 == 0 {ok=1} END {exit !ok}' <<<"$state"; then
-      return
-    fi
-    echo "Waiting for GPU $GPU_ID to become idle ($state), check $attempt/$checks"
-    sleep 60
-  done
-  echo "GPU $GPU_ID remains busy ($state); stopping" >&2
-  exit 1
+  "$PY" -u scripts/wait_for_idle_gpu.py --gpu "$GPU_ID" \
+    --timeout-s "$GPU_WAIT_SECONDS" --confirmations "${1:-4}"
 }
 cat >"$BATCH_DIR/ncu_probe.py" <<'PY'
 import torch, triton
@@ -236,7 +228,9 @@ torch.cuda.synchronize()
 print('Torch', torch.__version__, 'Triton', triton.__version__)
 PY
 preflight_gpu() {
-  check_idle
+  # Avoid running the probe on an occupied card; the full quiet window is
+  # checked immediately before launching the real arm, after the probe exits.
+  check_idle 1
   CUDA_VISIBLE_DEVICES="$GPU_ID" ncu --set basic --target-processes all \
     "$PY" "$BATCH_DIR/ncu_probe.py" >"$BATCH_DIR/ncu_preflight_gpu${GPU_ID}.log" 2>&1 || {
       echo "NCU preflight failed on GPU $GPU_ID" >&2; exit 1;

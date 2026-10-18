@@ -338,9 +338,18 @@ each arm. This mode requires four distinct IDs, one repeat, and no reused
 baseline. Each arm checks/profiles its own GPU independently and keeps its configs,
 logs and memory isolated. All arms retain the same seed, task order, candidate
 count and correctness budget; record the GPU assignment when reporting results.
-If a card is occupied, its arm waits up to `GPU_WAIT_SECONDS` (default 60)
+If a card is occupied, its arm waits up to `GPU_WAIT_SECONDS` (default 600)
 without blocking other arms. For a shared server, set e.g.
 `GPU_WAIT_SECONDS=86400` to allow up to a day for a selected card to become idle.
+Before launching an arm, `scripts/wait_for_idle_gpu.py` requires four consecutive
+samples at 60-second intervals, spanning at least three minutes. Each sample
+must report zero utilization, at most 512 MiB of memory, and no compute PIDs
+(including PIDs whose names are hidden by a container). Activity or a failed
+query resets the streak. This tolerates small driver allocations while rejecting
+resident jobs, even when their instantaneous utilization is zero. Sampling does
+not prove inactivity between samples or reserve the GPU against future jobs.
+The NCU probe uses a single quiet sample; the full window is checked after it
+exits and before the actual experiment starts.
 
 The workflow checks that the selected GPU is idle before each arm and runs a
 real NCU profiling probe before any model calls. If NCU is absent or counters
