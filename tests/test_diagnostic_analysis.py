@@ -18,3 +18,15 @@ def test_geomean_does_not_count_oom_or_failed_stages():
     ], optimize=False)
     assert report['geomean_valid_speedup'] == 1.0
     assert report['valid_performance_task_ids'] == [1, 5]
+
+
+def test_unchanged_kernel_is_not_optimization_gain_even_if_final_speedup_high():
+    report = summarize_arm([dict(task_id=1, agent_success=True, evaluation_status='passed', speedup=2.0,
+        metadata={'optimization': {'success': True, 'optimized': True, 'kernel_changed': False,
+                                  'runtime_improved': True, 'optimizer_speedup_vs_initial': 1.1,
+                                  'total_rounds': 3}})], optimize=True)
+    assert report['optimization_gain_task_ids'] == []
+    assert report['optimization_unchanged_task_ids'] == [1]
+    assert report['tasks'][0]['optimization_rounds'] == 3
+    assert report['tasks'][0]['final_speedup_vs_compile'] == 2.0
+    assert report['tasks'][0]['optimizer_speedup_vs_initial'] == 1.1

@@ -24,15 +24,34 @@ def read_records(path):
 def summarize_arm(records, optimize):
     valid = []
     incomplete_optimization = []
+    tasks = []
     for record in records:
-        optimization = record.get('metadata', {}).get('optimization') or {}
+        metadata = record.get('metadata') or {}
+        optimization = metadata.get('optimization') or {}
+        stage = metadata.get('optimization_stage') or {}
+        complete = bool(optimization.get('success') and optimization.get('optimized')) if optimize else False
+        sampling = ((metadata.get('benchmark') or {}).get('metadata') or {}).get('benchmark_sampling') or {}
+        tasks.append({
+            'task_id': record['task_id'], 'status': record.get('evaluation_status'),
+            'final_speedup_vs_compile': record.get('speedup'),
+            'optimization_stage': stage.get('status', 'completed' if complete else 'unknown' if optimize else 'not_requested'),
+            'optimization_rounds': optimization.get('total_rounds'),
+            'kernel_changed': optimization.get('kernel_changed') if complete else None,
+            'optimizer_speedup_vs_initial': optimization.get('optimizer_speedup_vs_initial') if complete else None,
+            'runtime_improved': optimization.get('runtime_improved') if complete else None,
+            'selected_program_id': optimization.get('selected_program_id'),
+            'round_outcomes': optimization.get('round_outcomes') or [],
+            'benchmark_sampling': sampling,
+        })
         if optimize and record.get('agent_success') and not (
                 optimization.get('success') and optimization.get('optimized')):
             incomplete_optimization.append(record['task_id'])
             continue
         if record.get('evaluation_status') == 'passed' and positive(record.get('speedup')):
             valid.append(record)
-    return {'recorded': len(records),
+    return {'recorded': len(records), 'tasks': tasks,
+            'optimization_gain_task_ids': [r['task_id'] for r in tasks if r['kernel_changed'] and r['runtime_improved']],
+            'optimization_unchanged_task_ids': [r['task_id'] for r in tasks if r['kernel_changed'] is False],
             'statuses': dict(Counter(r.get('evaluation_status') for r in records)),
             'incomplete_optimization_task_ids': incomplete_optimization,
             'valid_performance_task_ids': [r['task_id'] for r in valid],
@@ -53,7 +72,7 @@ def analyze(batch):
         records = read_records(run / 'task_results.jsonl')
         arm = summarize_arm(records, entry['optimize'])
         arm['expected'] = len(plan['task_ids'])
-        arm['complete'] = arm['recorded'] == arm['expected']
+        arm['complete'] = [r['task_id'] for r in records] == plan['task_ids']
         arm['gpu_id'] = entry.get('gpu_id')
         arm['memory_mode'] = entry['memory_mode']
         health = batch / f'{name}_health.json'
@@ -105,6 +124,16 @@ def main():
         mean = arm['geomean_comparable_speedup']
         value = f'{mean:.3f}x' if mean is not None else 'not available'
         lines.append(f'| {name} | {arm["gpu_id"]} | {arm["recorded"]}/{arm["expected"]} | {arm["statuses"]} | {value} |')
+    lines += ['', '## Per-task outcomes', '',
+              '| Arm | Task | Evaluation | Final vs compile | Optimizer stage | Rounds | Changed | Internal vs initial |',
+              '| --- | --- | --- | --- | --- | --- | --- | --- |']
+    for name, arm in report['arms'].items():
+        for task in arm['tasks']:
+            final, internal = task['final_speedup_vs_compile'], task['optimizer_speedup_vs_initial']
+            final_text = f'{final:.3f}x' if positive(final) else 'unavailable'
+            internal_text = f'{internal:.3f}x' if positive(internal) else 'unavailable'
+            lines.append(f'| {name} | {task["task_id"]} | {task["status"]} | {final_text} | {task["optimization_stage"]} | {task["optimization_rounds"]} | {task["kernel_changed"]} | {internal_text} |')
+    lines += ['', 'Internal optimizer gain is measured against its starting kernel; final speedup uses torch.compile. An unchanged program is not evidence of an optimization improvement.', '']
     lines += ['', f'Comparable task IDs: {report["comparable_task_ids"]}.', '',
               'O+ records without a successful optimization stage are excluded from performance comparison even if the fallback kernel passed.', '',
               '## Issues', '']
