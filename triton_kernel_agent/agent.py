@@ -432,7 +432,7 @@ if __name__ == "__main__":
 
             except Exception as e:
                 self.logger.error(f"Error generating kernels with LLM API: {e}")
-                # Fall back to mock implementation
+                raise RuntimeError(f"Kernel seed generation failed: {e}") from e
 
         # Mock kernel generation (fallback)
         self.logger.info(f"Generating {num_seeds} kernel seeds (mock implementation)")

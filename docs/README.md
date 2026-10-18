@@ -260,7 +260,82 @@ Frozen arms read `memory_snapshots/source_v1`, built from the source config via
 explicitly-started GPU experiment. See `docs/MEMORY_INTEGRATION_NOTES.md` for the
 schema, anti-leakage rules, and what is implemented versus planned.
 
-### Running the final 2x2 experiment
+### Full L1 continual-memory 2x2 (cross-task self-evolution)
+
+For the end-to-end cross-task agent experiment, use **continual** memory.
+Each task reads the store available at task start; after completion the runner
+appends task results and attempt evidence, which subsequent tasks can retrieve.
+Generation traces are enabled so the generation-only arm also collects evidence.
+Strategy-summary construction is still an offline operation; continual mode does
+not automatically rebuild summaries after every task.
+
+| Arm | Hardware-guided optimization | Memory |
+| --- | --- | --- |
+| O- M- | off | off |
+| O- M+ | off | continual |
+| O+ M- | on | off |
+| O+ M+ | on | continual |
+
+`scripts/run_l1_2x2_continual.sh` runs **all locally available numbered L1
+tasks**, in ascending task-ID order, in every arm. No source/eval split or frozen
+snapshot is used. Each arm and repeat has its own initially empty memory store;
+experience never flows between arms or repeats. Starting kernels are generated
+independently, allowing continual memory to influence both generation and
+optimization. These are unpaired end-to-end runs, including the O+ arms.
+
+```bash
+cd /data/root/work/KernelAgent
+# Validate configs and print full task coverage; no model/GPU calls or artifacts.
+bash scripts/run_l1_2x2_continual.sh --dry-run
+# Default: 3 repeats of all four arms, serially on GPU 0, detached with setsid.
+bash scripts/run_l1_2x2_continual.sh
+# Optional overrides; --foreground is intended for a scheduler/managed shell.
+GPU_ID=1 REPEATS=3 SEED=42 BATCH_NAME=l1_continual_trial \
+  bash scripts/run_l1_2x2_continual.sh
+```
+
+Environment overrides: `PY`, `KERNELBENCH_PATH`, `GPU_ID` (0 or 1), `REPEATS`,
+`SEED`, `MODEL`, `API_BASE_URL`, `API_KEY_ENV`, `BATCH_NAME`. Defaults use the
+venv interpreter and DeepSeek server settings above. Key values stay in `.env`
+or the environment; generated configs contain only the key variable name.
+The evaluator seed is shared across arms within each repeat and incremented
+between repeats; this does **not** seed LLM sampling. Use `REPEATS >= 3` for
+comparisons of these independently generated kernels.
+
+The workflow checks that the selected GPU is idle before each arm and runs a
+real NCU profiling probe before any model calls. If NCU is absent or counters
+are inaccessible, it stops: a no-op optimization stage cannot represent O+.
+The probe itself starts a small GPU workload. The current container limitation
+described above must be resolved before the full 2x2 can run. GPU idle checks
+are not a scheduler reservation; reserve the selected GPU for the experiment.
+
+Artifacts are isolated under `runs/<BATCH_NAME>/`:
+
+- `plan.json`, `configs/` — task order and resolved per-arm configs.
+- `experiments/rNN_<arm>/` — ordinary runner outputs and per-task results.
+- `memory/rNN_<arm>/` — separate continual stores for M+ arms.
+- `launcher.log`, `launcher.pid`, `<run>.log`, `ncu_preflight.log` — execution logs.
+- `<run>_memory_report.json`, `coverage.json` — memory and artifact audit reports.
+- `exit_code` — written on workflow exit; `0` means orchestration completed,
+  not that all tasks passed. A missing file means running or abruptly terminated.
+
+Existing outputs are never deleted; use a new batch name for a new launch.
+Each arm is supervised by `scripts/monitor_l1_run.py`, which audits completed
+task results and generation logs every 15 seconds and writes `<run>_health.json`. Recognized API or
+dependency failures, memory ingestion errors, invalid passed-task timings,
+mock fallbacks, optimizer errors, task-order mismatches, or three consecutive generation
+failures stop the current runner process group and the batch. Ordinary kernel
+incorrectness and OOM remain recorded outcomes. A stopped batch requires log
+inspection and a new batch after repair; the monitor does not patch code or
+automatically retry invalid experiments.
+Monitor the printed launcher log and the per-arm `task_results.jsonl` files.
+Compare correctness, per-task speedup and geomean over comparable evaluable
+tasks (exclude OOM), plus memory versions/retrieval evidence and prompt-token
+cost where recorded. Examine performance by task position as experience grows;
+task-ID order can affect the result. This protocol measures online learning
+over the full trajectory, rather than transfer from a fixed source snapshot.
+
+### Frozen-memory 2x2 (held-out transfer ablation)
 
 The factors are `O` = hardware-guided optimization (`--optimize`, needs NCU) and
 `M` = measured cross-task memory (`--memory-mode`). The eval tasks must be
@@ -351,15 +426,24 @@ Two mechanisms enforce the contract:
 
 - **`No module named 'torch'` / `'dotenv'`**: you used system `python3.10`.
   Use `/data/root/venvs/kernelagent/bin/python3.10`.
+- **`Using SOCKS proxy, but the 'socksio' package is not installed`**: the
+  selected venv is missing SOCKS support even if already activated. Install
+  `httpx[socks]` in that venv; this is now a declared project dependency.
+- **DeepSeek `Invalid n value` / mock seed fallback**: DeepSeek supports only
+  `n=1`. The provider now makes independent concurrent single-response calls
+  to preserve the configured candidate count; seed API errors propagate instead
+  of becoming mock kernels. Discard runs that used mock fallback.
 - **Run stops after the first task**: the launcher was killed with its process
   group (e.g. a foreground wait timed out). Relaunch with `setsid`.
 - **`generation_failed` with empty content**: reasoning overflow on a model
   whose completion budget is too small (see the `deepseek-flash` note above).
 - **Another run's results vanished**: `runs/` was cleaned. Confirm the Git root
   and `runs/` absolute path first; only clean `$(git rev-parse --show-toplevel)/runs`.
-- **Memory seems to do nothing**: retrieval is only wired into the optimization
-  stage, so `--memory-mode frozen|continual` needs `--optimize` too. `collect`
-  writes evidence without retrieving.
+- **Memory seems to do nothing**: `collect` writes evidence without retrieving.
+  `frozen` and `continual` retrieve during generation even without `--optimize`,
+  and during optimization when enabled. An initially empty continual store has
+  no experience for the first task; inspect subsequent retrieval logs and
+  `metadata.memory` to verify collection and reuse.
 - **Frozen mode errors on startup**: `frozen` requires `--memory-snapshot-dir`
   (or `memory_snapshot_dir`); create it with
   `python -m kernelbench_runner.memory_cli snapshot`.

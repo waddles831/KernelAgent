@@ -27,6 +27,7 @@ classifiers = [
 
 dependencies = [
     "openai",
+    "httpx[socks]",
     "anthropic",
     "jinja2",
     "python-dotenv",

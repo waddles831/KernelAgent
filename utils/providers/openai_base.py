@@ -16,6 +16,8 @@
 
 import os
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse
 from typing import Any
 from .base import BaseProvider, LLMResponse
 from .env_config import configure_proxy_environment
@@ -84,6 +86,15 @@ class OpenAICompatibleProvider(BaseProvider):
         """Get multiple responses using n parameter."""
         if not self.is_available():
             raise RuntimeError(f"{self.name} client not available")
+
+        # DeepSeek's OpenAI-compatible endpoint accepts only n=1. Preserve the
+        # requested candidate count through independent calls instead of a 400.
+        endpoint = str(getattr(self.client, 'base_url', '') or self.base_url or '')
+        if n > 1 and urlparse(endpoint).hostname == 'api.deepseek.com':
+            with ThreadPoolExecutor(max_workers=min(n, 4)) as pool:
+                futures = [pool.submit(self.get_response, model_name, messages, **kwargs)
+                           for _ in range(n)]
+                return [future.result() for future in futures]
 
         api_params = self._build_api_params(model_name, messages, n=n, **kwargs)
         response = self.client.chat.completions.create(**api_params)
