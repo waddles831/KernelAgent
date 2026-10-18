@@ -295,12 +295,35 @@ GPU_ID=1 REPEATS=3 SEED=42 BATCH_NAME=l1_continual_trial \
 ```
 
 Environment overrides: `PY`, `KERNELBENCH_PATH`, `GPU_ID` (0 or 1), `REPEATS`,
-`SEED`, `MODEL`, `API_BASE_URL`, `API_KEY_ENV`, `BATCH_NAME`. Defaults use the
+`OPTIMIZATION_ROUNDS`, `BASELINE_RUN`, `SEED`, `MODEL`, `API_BASE_URL`,
+`API_KEY_ENV`, `BATCH_NAME`. Defaults use the
 venv interpreter and DeepSeek server settings above. Key values stay in `.env`
 or the environment; generated configs contain only the key variable name.
 The evaluator seed is shared across arms within each repeat and incremented
 between repeats; this does **not** seed LLM sampling. Use `REPEATS >= 3` for
 comparisons of these independently generated kernels.
+
+For an initial full-coverage engineering run, reduce to `REPEATS=1` and
+`OPTIMIZATION_ROUNDS=1`: four arms still cover all 100 tasks, for 400 task
+executions. Keep candidate count and correctness trials unchanged. This gives
+an initial trajectory and does not establish repeatable statistical benefit.
+An existing O- M- run can be retained (including while it is still running) by
+setting `BASELINE_RUN` to its `experiments/r01_o_minus_m_minus` directory:
+
+```bash
+GPU_ID=1 REPEATS=1 OPTIMIZATION_ROUNDS=1 \
+  BASELINE_RUN=/absolute/path/to/existing/experiments/r01_o_minus_m_minus \
+  bash scripts/run_l1_2x2_continual.sh
+```
+
+This launches only the remaining three arms with fresh memory stores and records
+the baseline reference in `plan.json`. It checks that task selection, seed,
+generation and evaluation settings match the baseline. First cancel scheduling
+by the old launcher **without stopping its baseline monitor/runner**, so the old
+three-repeat workflow cannot launch unwanted arms later. Monitor the retained
+baseline separately; the new batch's exit status and coverage report describe
+only its three newly scheduled arms. When using a second GPU, retain the device
+IDs in reporting; GPU-to-GPU differences can affect measured performance.
 
 The workflow checks that the selected GPU is idle before each arm and runs a
 real NCU profiling probe before any model calls. If NCU is absent or counters

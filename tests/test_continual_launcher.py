@@ -1,0 +1,56 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def baseline_environment(tmp_path):
+    dataset = tmp_path / 'dataset'
+    level = dataset / 'KernelBench/level1'
+    level.mkdir(parents=True)
+    for task in (1, 2):
+        (level / f'{task}_task.py').write_text('# dry-run fixture\n')
+    baseline = tmp_path / 'baseline'
+    baseline.mkdir()
+    config = json.loads((ROOT / 'configs/memory_control_off.json').read_text())
+    config.update(kernelbench_path=str(dataset), model='deepseek-flash',
+                  api_base_url='https://api.deepseek.com', api_key_env='DEEPSEEK_API_KEY',
+                  optimize=False, memory_mode='off', selected_task_ids=[1, 2])
+    (baseline / 'config.json').write_text(json.dumps(config))
+    return dict(os.environ, PY=sys.executable, KERNELBENCH_PATH=str(dataset),
+                BASELINE_RUN=str(baseline), GPU_ID='1', REPEATS='1',
+                OPTIMIZATION_ROUNDS='1', SEED='42', MODEL='deepseek-flash',
+                API_BASE_URL='https://api.deepseek.com', API_KEY_ENV='DEEPSEEK_API_KEY',
+                BATCH_NAME='dry_run_reuse_test')
+
+
+def launch(env):
+    return subprocess.run(['bash', str(ROOT / 'scripts/run_l1_2x2_continual.sh'),
+                           '--dry-run'], env=env, text=True, capture_output=True)
+
+
+def test_reuses_matching_baseline_without_writing(tmp_path):
+    result = launch(baseline_environment(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert 'reuse ' in result.stdout
+    assert result.stdout.count('2 tasks,') == 3
+    assert not (ROOT / 'runs/dry_run_reuse_test').exists()
+
+
+def test_rejects_changed_seed(tmp_path):
+    env = baseline_environment(tmp_path)
+    env['SEED'] = '43'
+    result = launch(env)
+    assert result.returncode != 0
+    assert 'differs in random_seed' in result.stderr
+
+
+def test_reuse_requires_single_repeat(tmp_path):
+    env = baseline_environment(tmp_path)
+    env['REPEATS'] = '2'
+    result = launch(env)
+    assert result.returncode != 0
+    assert 'requires REPEATS=1' in result.stderr

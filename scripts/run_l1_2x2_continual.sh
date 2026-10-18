@@ -7,6 +7,9 @@ PY="${PY:-/data/root/venvs/kernelagent/bin/python3.10}"
 KERNELBENCH_PATH="${KERNELBENCH_PATH:-$REPO_ROOT/../KernelBench}"
 GPU_ID="${GPU_ID:-0}"
 REPEATS="${REPEATS:-3}"
+OPTIMIZATION_ROUNDS="${OPTIMIZATION_ROUNDS:-3}"
+# Reuse an already running/completed O-M- arm when reducing an experiment.
+BASELINE_RUN="${BASELINE_RUN:-}"
 SEED="${SEED:-42}"
 MODEL="${MODEL:-deepseek-flash}"
 API_BASE_URL="${API_BASE_URL:-https://api.deepseek.com}"
@@ -26,6 +29,8 @@ Default: launch the complete serial workflow in a detached session.
 --foreground: run in this shell (useful under a job scheduler).
 Environment: PY, KERNELBENCH_PATH, GPU_ID (0/1), REPEATS (default 3),
 SEED (default 42), MODEL, API_BASE_URL, API_KEY_ENV, BATCH_NAME.
+OPTIMIZATION_ROUNDS (default 3); BASELINE_RUN may reference an existing
+O-M- run directory for REPEATS=1. Only the other three arms are then launched.
 Each repeat runs all four arms; every continual store starts empty.
 HELP
       exit 0 ;;
@@ -36,6 +41,12 @@ done
 [[ "$REPEATS" =~ ^[1-9][0-9]*$ && "$SEED" =~ ^[0-9]+$ ]] || {
   echo 'REPEATS must be positive; SEED must be nonnegative' >&2; exit 2;
 }
+[[ "$OPTIMIZATION_ROUNDS" =~ ^[1-9][0-9]*$ ]] || {
+  echo 'OPTIMIZATION_ROUNDS must be positive' >&2; exit 2;
+}
+[[ -z "$BASELINE_RUN" || "$REPEATS" == 1 ]] || {
+  echo 'BASELINE_RUN requires REPEATS=1' >&2; exit 2;
+}
 [[ "$BATCH_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$ ]] || {
   echo 'BATCH_NAME must be 1–60 safe filename characters' >&2; exit 2;
 }
@@ -43,6 +54,7 @@ done
 cd "$REPO_ROOT"
 export LITELLM_LOCAL_MODEL_COST_MAP="${LITELLM_LOCAL_MODEL_COST_MAP:-True}"
 export PY KERNELBENCH_PATH GPU_ID REPEATS SEED MODEL API_BASE_URL API_KEY_ENV BATCH_NAME
+export OPTIMIZATION_ROUNDS BASELINE_RUN
 BATCH_DIR="$REPO_ROOT/runs/$BATCH_NAME"
 export BATCH_DIR DRY_RUN
 
@@ -70,6 +82,8 @@ arms = [('o_minus_m_minus', False, 'off'),
         ('o_plus_m_plus', True, 'continual')]
 plan = {'protocol': 'full-l1-continual-2x2', 'task_ids': ids,
         'order': 'ascending task ID', 'paired_starting_kernels': False, 'runs': []}
+baseline = Path(os.environ['BASELINE_RUN']).resolve() if os.environ['BASELINE_RUN'] else None
+baseline_config = json.loads((baseline / 'config.json').read_text()) if baseline else None
 for repeat in range(1, int(os.environ['REPEATS']) + 1):
     for arm, optimize, mode in arms:
         name = f'r{repeat:02d}_{arm}'
@@ -80,10 +94,34 @@ for repeat in range(1, int(os.environ['REPEATS']) + 1):
                       api_key_env=os.environ['API_KEY_ENV'], gpu_id=int(os.environ['GPU_ID']),
                       random_seed=int(os.environ['SEED']) + repeat - 1,
                       task_ids=ids, task_range=None, optimize=optimize, memory_mode=mode,
+                      optimization_rounds=int(os.environ['OPTIMIZATION_ROUNDS']),
                       memory_dir=str(batch / 'memory' / name),
                       memory_snapshot_dir=None, memory_snapshot_label=None,
                       memory_record_generation_traces=True, starting_kernel_root=None)
         RunnerConfig(**config).validate()
+        if baseline and arm == 'o_minus_m_minus':
+            # Preserve evaluator/generation budgets and task order across arms.
+            matching = ('kernelbench_path', 'model', 'api_base_url', 'api_key_env',
+                        'random_seed', 'candidate_count', 'search_budget', 'beam_width',
+                        'cpu_worker_limit', 'num_correct_trials', 'benchmark_warmup_ms',
+                        'benchmark_rep_ms', 'correctness_allow_tf32',
+                        'generation_project_contract', 'generation_timeout_s',
+                        'llm_timeout_s', 'agent_test_timeout_s', 'evaluation_timeout_s',
+                        'gpu_arch')
+            defaults = RunnerConfig().public_dict()
+            for key in matching:
+                if baseline_config.get(key, defaults.get(key)) != config.get(key, defaults.get(key)):
+                    raise SystemExit(f'Reused baseline differs in {key}')
+            if (baseline_config.get('optimize') or baseline_config.get('memory_mode') != 'off'
+                    or baseline_config.get('selected_task_ids') != ids
+                    or baseline_config.get('starting_kernel_root')):
+                raise SystemExit('Baseline must be a full matching O-M- run without seed reuse')
+            plan['runs'].append({'name': name, 'reused_run': str(baseline),
+                                 'gpu_id': baseline_config['gpu_id'],
+                                 'optimize': False, 'memory_mode': 'off',
+                                 'seed': config['random_seed']})
+            print(f'{name}: reuse {baseline} (may still be running)')
+            continue
         path = batch / 'configs' / f'{name}.json'
         plan['runs'].append({'name': name, 'config': str(path), 'optimize': optimize,
                              'memory_mode': mode, 'seed': config['random_seed']})
@@ -162,6 +200,10 @@ fi
 
 for ((repeat=1; repeat<=REPEATS; repeat++)); do
   for arm in o_minus_m_minus o_minus_m_plus o_plus_m_minus o_plus_m_plus; do
+    if [[ -n "$BASELINE_RUN" && "$arm" == o_minus_m_minus ]]; then
+      echo "Reusing existing baseline: $BASELINE_RUN"
+      continue
+    fi
     printf -v name 'r%02d_%s' "$repeat" "$arm"
     check_idle
     echo "[$(date -u +%FT%TZ)] Starting $name"
@@ -178,4 +220,4 @@ done
 "$PY" -m kernelbench_runner.memory_cli inspect-runs \
   --output-root "$BATCH_DIR/experiments" --output "$BATCH_DIR/coverage.json" \
   >"$BATCH_DIR/coverage.log" 2>&1
-echo "Complete: $BATCH_DIR (inspect per-task statuses; runner success does not imply every task passed)"
+echo "Scheduled arms complete: $BATCH_DIR (inspect per-task statuses and any reused baseline separately)"
