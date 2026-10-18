@@ -233,6 +233,7 @@ def run_contract_test(
     directory = Path(workdir) if workdir is not None else Path(
         tempfile.mkdtemp(prefix="kb_contract_")
     )
+    directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "kernel.py").write_text(kernel_source, encoding="utf-8")
     test_path = directory / "contract_test.py"

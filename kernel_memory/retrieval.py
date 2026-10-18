@@ -22,7 +22,12 @@ from typing import Any
 from kernel_memory.features import compatibility_key, task_similarity
 from kernel_memory.store import MemoryStore
 
-_CLAIM_LABEL = "MEASURED CROSS-TASK EXPERIENCE"
+_CLAIM_LABEL = "CROSS-TASK EXPERIENCE"
+
+def _known_bottleneck_match(left, right):
+    left, right = str(left or "").lower(), str(right or "").lower()
+    return left == right and left not in {"", "unknown", "none", "not_applicable", "unprofiled"}
+
 
 
 def _record_compat_key(compat: dict[str, Any] | None) -> str | None:
@@ -68,8 +73,7 @@ def _item_from_summary(
         "version": summary.get("version"),
         "compatibility_match": record_key == compat_key,
         "compatibility_key": record_key,
-        "bottleneck_match": (summary.get("bottleneck_category") or "").lower()
-        == (bottleneck or "").lower(),
+        "bottleneck_match": _known_bottleneck_match(summary.get("bottleneck_category"), bottleneck),
         "bottleneck_category": summary.get("bottleneck_category"),
         "task_similarity": sim,
         "same_task": int(current_task_id) in [int(t) for t in source_task_ids],
@@ -119,8 +123,7 @@ def _item_from_attempt(
         "version": None,
         "compatibility_match": record_key == compat_key,
         "compatibility_key": record_key,
-        "bottleneck_match": (attempt.get("bottleneck_category") or "").lower()
-        == (bottleneck or "").lower(),
+        "bottleneck_match": _known_bottleneck_match(attempt.get("bottleneck_category"), bottleneck),
         "bottleneck_category": attempt.get("bottleneck_category"),
         "task_similarity": task_similarity(task_features, attempt.get("task_features") or {}),
         "same_task": int(attempt.get("task_id", -1)) == int(current_task_id),
@@ -130,8 +133,9 @@ def _item_from_attempt(
         "applicability": _attempt_applicability(attempt),
         "observed": "; ".join(observed_bits),
         "caveat": (
-            "single attempt; parent-relative optimizer telemetry, not the "
-            "project evaluator"
+            "generation internal correctness test only; no performance or profile evidence"
+            if attempt.get("phase") == "generation" else
+            "single attempt; parent-relative optimizer telemetry, not the project evaluator"
         ),
         "confidence": None,
         "support": 1,
@@ -142,7 +146,10 @@ def _item_from_attempt(
         and local_speedup is not None,
         "is_failure": (
             attempt.get("correctness_status") in ("internal_failed", "project_failed")
-            or not bool(measurement.get("available"))
+            or (local_speedup is not None and local_speedup < 1.0)
+            or (not bool(measurement.get("available"))
+                and not (attempt.get("phase") == "generation"
+                         and attempt.get("correctness_status") in ("internal_passed", "project_passed")))
         ),
     }
 
@@ -332,7 +339,7 @@ def build_experience_context(
     header = (
         f"{_CLAIM_LABEL} (memory_version={memory_version or 'unknown'}, "
         f"frozen={'yes' if frozen else 'no'}, environment={gpu}):\n"
-        "These are real measurements from prior KernelAgent optimization runs. "
+        "These are prior task results and attempt records. Generation-only records establish internal correctness, not performance; only explicitly measured entries provide timing evidence. "
         "They are conditional and are NOT guaranteed to transfer; revalidate "
         "the idea against this kernel's own measurements before trusting it. "
         "Failed and regression evidence is included deliberately.\n"

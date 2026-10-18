@@ -129,6 +129,13 @@ def test_router_gate_rejects_failing_fuser_result():
     assert result.details["contract_test_passed"] is True
 
 
+def test_contract_relative_workdir_is_resolved_before_child_chdir(monkeypatch, tmp_path):
+    from kernelbench_runner.project_test import run_contract_test
+    monkeypatch.chdir(tmp_path)
+    ok, output = run_contract_test('def kernel_function(x): return x', "print('PASS')", workdir='relative')
+    assert ok and 'PASS' in output
+
+
 def test_router_gate_is_noop_without_verifier_or_test():
     from Fuser.auto_agent import AutoKernelRouter, RouteResult
 

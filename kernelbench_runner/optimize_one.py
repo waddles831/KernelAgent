@@ -149,8 +149,15 @@ def _json_safe(value: Any) -> Any:
     return str(value)
 
 
-def build_test_source() -> str:
-    """Return a standalone correctness test for the current problem."""
+def build_test_source(problem_source: str | None = None, *, seed: int = 42) -> str:
+    """Use the generation contract for opt-in experiments, including CPU compare.
+
+    Supplying source avoids a second independently maintained test protocol.
+    The no-argument form remains available for legacy callers.
+    """
+    if problem_source is not None:
+        from .project_test import build_kernelagent_test_source
+        return build_kernelagent_test_source(problem_source, seed=seed)
     return _TEST_TEMPLATE.replace("__REPO_ROOT__", repr(str(REPO_ROOT)))
 
 
@@ -239,6 +246,7 @@ def main() -> int:
     parser.add_argument("--max-no-improvement", required=True, type=int)
     parser.add_argument("--gpu-id", required=True, type=int)
     parser.add_argument("--gpu-arch", action="append", default=[])
+    parser.add_argument('--seed', type=int, default=42)
     parser.add_argument(
         "--memory-config",
         type=Path,
@@ -264,7 +272,7 @@ def main() -> int:
             check_candidate_file(args.kernel)
             metadata['precision_policy'] = PRECISION_POLICY
         args.log_dir.mkdir(parents=True, exist_ok=True)
-        test_source = build_test_source()
+        test_source = build_test_source(args.problem.read_text(), seed=args.seed) if enabled() else build_test_source()
         (args.log_dir / "test.py").write_text(test_source, encoding="utf-8")
 
         from triton_kernel_agent.opt_manager import OptimizationManager

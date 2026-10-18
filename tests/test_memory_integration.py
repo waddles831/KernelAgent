@@ -177,7 +177,7 @@ def test_memory_bridge_retrieves_and_logs(tmp_path: Path):
     bridge = MemoryBridge(payload)
     assert bridge.enabled
     context = bridge.build_context(bottleneck_category="memory", round_num=1)
-    assert "MEASURED CROSS-TASK EXPERIENCE" in context
+    assert "CROSS-TASK EXPERIENCE" in context
     assert len(bridge.retrieval_records) == 1
     record = bridge.retrieval_records[0]
     assert record["memory_mode"] == "frozen"

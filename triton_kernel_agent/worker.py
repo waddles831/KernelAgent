@@ -164,6 +164,8 @@ class VerificationWorker:
         self._platform_config = get_platform(target_platform)
         self.no_cusolver = no_cusolver
         self.test_timeout_s = test_timeout_s
+        if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+            self.test_timeout_s = int(os.environ.get('KERNELAGENT_TEST_TIMEOUT_S', test_timeout_s))
 
         # Setup files
         self.kernel_file = self.workdir / "kernel.py"

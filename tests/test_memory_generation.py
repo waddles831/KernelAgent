@@ -37,16 +37,16 @@ def test_generation_prompt_omits_context_when_absent():
     baseline = pm.render_kernel_generation_prompt(
         problem_description="desc", test_code="test", no_cusolver=False
     )
-    assert "MEASURED CROSS-TASK EXPERIENCE" not in baseline
+    assert "CROSS-TASK EXPERIENCE" not in baseline
     assert "NUMERICAL PRECISION CONTRACT" in baseline
     with_context = pm.render_kernel_generation_prompt(
         problem_description="desc",
         test_code="test",
         no_cusolver=False,
-        retrieval_context="MEASURED CROSS-TASK EXPERIENCE (memory_version=v1):\n[M1]",
+        retrieval_context="CROSS-TASK EXPERIENCE (memory_version=v1):\n[M1]",
     )
-    assert "MEASURED CROSS-TASK EXPERIENCE" in with_context
-    assert with_context.count("MEASURED CROSS-TASK EXPERIENCE") == 1
+    assert "CROSS-TASK EXPERIENCE" in with_context
+    assert with_context.count("CROSS-TASK EXPERIENCE") == 1
     # Without a context the prompt is deterministic and unchanged.
     assert (
         pm.render_kernel_generation_prompt(
@@ -124,7 +124,7 @@ def test_build_generation_memory_retrieves(tmp_path: Path):
     bridge, context = _build_generation_memory(args)
     assert bridge is not None and bridge.enabled
     assert context is not None
-    assert "MEASURED CROSS-TASK EXPERIENCE" in context
+    assert "CROSS-TASK EXPERIENCE" in context
     assert bridge.retrieval_records
     record = bridge.retrieval_records[0]
     assert record["memory_mode"] == "frozen"

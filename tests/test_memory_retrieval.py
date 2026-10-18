@@ -133,7 +133,7 @@ def test_experience_context_is_labeled_and_bounded(tmp_path: Path):
     context = build_experience_context(
         items, memory_version="v1", frozen=True, compatibility=compat(), budget_chars=5000
     )
-    assert "MEASURED CROSS-TASK EXPERIENCE" in context
+    assert "CROSS-TASK EXPERIENCE" in context
     assert "static RAG" in context
     assert "evidence_ids" in context
 
@@ -218,3 +218,22 @@ def test_task_result_failures_excluded_when_requested(tmp_path: Path):
         include_failures=False,
     )
     assert all(i["kind"] != "task_result" for i in items)
+
+
+def test_generation_evidence_is_not_a_measurement_or_unknown_match(tmp_path):
+    store = MemoryStore(tmp_path / "mem")
+    store.append_attempts([make_attempt(task_id=7, phase="generation", bottleneck="unknown", local_speedup=None)])
+    items, _ = retrieve_measured(store, compatibility=compat(), task_features=task_features(),
+                                bottleneck_category="unknown", current_task_id=99, include_failures=False)
+    assert len(items) == 1
+    assert not items[0]["bottleneck_match"]
+    assert not items[0]["measurement_available"]
+    assert "no performance" in items[0]["caveat"]
+
+
+def test_regression_excluded_when_failures_disabled(tmp_path):
+    store = MemoryStore(tmp_path / "mem")
+    store.append_attempts([make_attempt(task_id=7, local_speedup=0.5)])
+    items, _ = retrieve_measured(store, compatibility=compat(), task_features=task_features(),
+                                bottleneck_category="memory", current_task_id=99, include_failures=False)
+    assert items == []

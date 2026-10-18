@@ -52,6 +52,8 @@ class NvidiaVerifier(KernelVerifier):
     def __init__(self, log_dir: Path, logger: logging.Logger) -> None:
         self.log_dir = log_dir
         self.logger = logger
+        self.last_error = None
+        self.last_failure_kind = None
 
     def verify(
         self,
@@ -80,10 +82,16 @@ class NvidiaVerifier(KernelVerifier):
         )
 
         if not success:
+            self.last_error = error
+            text = error.lower()
+            self.last_failure_kind = ('oom' if 'out of memory' in text or 'outofmemory' in text
+                                      else 'timeout' if 'timed out' in text or 'timeout' in text
+                                      else 'verification_failed')
             self.logger.error(
-                f"Initial kernel failed correctness verification: {error[:200]}"
+                f"Initial kernel failed correctness verification: {error}"
             )
         else:
+            self.last_error = self.last_failure_kind = None
             self.logger.info("Initial kernel passed correctness verification")
 
         return success

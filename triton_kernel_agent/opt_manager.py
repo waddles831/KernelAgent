@@ -462,6 +462,10 @@ class OptimizationManager:
                 "top_kernels": [],
                 "memory": memory_info,
                 "error": "Initial kernel failed correctness verification",
+                'verification_failure': {
+                    'kind': getattr(self.verifier, 'last_failure_kind', None),
+                    'error': getattr(self.verifier, 'last_error', None),
+                },
             }
 
         # Benchmark PyTorch baseline once (before spawning workers)

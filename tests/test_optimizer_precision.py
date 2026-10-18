@@ -38,6 +38,57 @@ def test_candidate_input_preparation_ignores_legacy_bf16_default(monkeypatch):
     assert values[0].dtype == torch.float32
 
 
+def test_optimizer_uses_same_cpu_compare_contract_as_generation():
+    from kernelbench_runner.optimize_one import build_test_source
+    from kernelbench_runner.project_test import build_kernelagent_test_source
+    problem = 'class Model: pass\n'
+    source = build_test_source(problem, seed=17)
+    assert source == build_kernelagent_test_source(problem, seed=17)
+    assert '_SEED = 17' in source
+    assert 'expected_cpu = _to_cpu(expected)' in source
+    assert 'del expected' in source
+    assert '_compare(expected_cpu, actual_cpu)' in source
+    compile(source, 'optimizer_contract.py', 'exec')
+
+
+def test_optimizer_worker_inherits_configured_timeout(monkeypatch, tmp_path):
+    from triton_kernel_agent import worker as module
+    monkeypatch.setattr(module, 'get_model_provider', lambda _: object())
+    monkeypatch.setenv('KERNELAGENT_FAIR_COMPARISON', '1')
+    monkeypatch.setenv('KERNELAGENT_TEST_TIMEOUT_S', '300')
+    args = dict(worker_id=0,workdir=tmp_path,log_dir=tmp_path,test_timeout_s=30)
+    assert module.VerificationWorker(**args).test_timeout_s == 300
+    monkeypatch.delenv('KERNELAGENT_FAIR_COMPARISON')
+    assert module.VerificationWorker(**args).test_timeout_s == 30
+
+
+def test_fallback_correctness_is_not_a_completed_optimization_arm():
+    from kernelbench_runner.runner import optimization_stage_status
+    assert optimization_stage_status(True, True, {}) == {
+        'requested': True, 'status': 'failed', 'valid_for_effect_comparison': False}
+    assert optimization_stage_status(True, True, {}, timed_out=True)['status'] == 'timed_out'
+    assert optimization_stage_status(True, True, {'success': True, 'optimized': True})['valid_for_effect_comparison']
+    assert optimization_stage_status(False, True, {})['status'] == 'not_requested'
+
+
+def test_initial_verifier_retains_resource_failure_kind(monkeypatch, tmp_path):
+    from triton_kernel_agent.platform.nvidia import NvidiaVerifier
+    from triton_kernel_agent import worker as module
+    outcomes = iter([(False, '', 'torch.OutOfMemoryError: CUDA out of memory'), (True, 'kernel', '')])
+    class Worker:
+        def __init__(self, **kwargs): pass
+        def verify_with_refinement(self, **kwargs): return next(outcomes)
+    monkeypatch.setattr(module, 'VerificationWorker', Worker)
+    problem = tmp_path / 'source.py'
+    problem.write_text('class Model: pass\n')
+    verifier = NvidiaVerifier(tmp_path / 'logs', Mock())
+    assert verifier.verify('kernel', problem, ['test']) is False
+    assert verifier.last_failure_kind == 'oom'
+    assert 'OutOfMemoryError' in verifier.last_error
+    assert verifier.verify('kernel', problem, ['test']) is True
+    assert verifier.last_error is None and verifier.last_failure_kind is None
+
+
 def test_candidate_dtype_inference_cannot_override_fair_policy(monkeypatch, tmp_path):
     fair(monkeypatch)
     from triton_kernel_agent.opt_worker_component.benchmarking.kernel_subprocess import resolve_benchmark_dtype

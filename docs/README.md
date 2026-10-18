@@ -393,7 +393,7 @@ bash scripts/run_l1_2x2_pilot.sh --dry-run
 bash scripts/run_l1_2x2_pilot.sh
 ```
 
-This fixes the v2 fair protocol, one repeat, one optimization round, and four
+This fixes the v3 fair protocol, one repeat, one optimization round, and four
 separate GPUs, for 16 tasks x 4 arms = 64 executions. It creates fresh memory
 and a new per-batch response cache. The fixed IDs are:
 
@@ -414,6 +414,28 @@ their unused CUDA allocator cache before launching isolated candidate work.
 The full launcher also accepts optional `TASK_IDS=1,40,...`; without it, all L1
 tasks are selected. Inspect the pilot's per-arm health, precision metadata,
 source hashes, retrieval logs and optimization gains before launching full L1.
+Protocol `replay-ordered-fp32-ieee-v3` uses the same seeded project correctness
+contract for generation and optimizer verification. Output comparison runs on
+CPU, avoiding GPU `allclose` temporaries on large tasks; the optimizer honors
+`agent_test_timeout_s` instead of silently using its 30-second default.
+Verification failures retain the full error and classify OOM/timeout separately.
+`metadata.optimization_stage` distinguishes a completed optimization treatment
+from a correct fallback kernel; fallback results are excluded from optimization
+effect comparisons. Fair runners persist the failed task then stop immediately,
+without starting the next task during the monitor's 60-second polling interval.
+Memory retrieval gives no bottleneck bonus for `unknown`, labels generation-only
+evidence as correctness-only, and excludes regressions when failures are disabled.
+Use fresh stores/cache; do not pool v2 and v3 experimental results.
+
+After completion or an early stop, generate an offline summary with:
+
+```bash
+python scripts/analyze_l1_diagnostic.py --batch runs/<batch-name>
+```
+
+The report writes `diagnostic_analysis.json` and `.md`, excludes failed optimizer
+fallbacks, and compares only the intersection of valid task IDs across arms.
+
 The pilot does not automatically launch a full experiment after completion:
 successful orchestration alone does not establish optimization benefit.
 

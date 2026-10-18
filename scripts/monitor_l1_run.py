@@ -58,8 +58,11 @@ def audit(records: list[dict], config: dict) -> str | None:
         if any(marker in error for marker in infrastructure):
             return f'Infrastructure failure on task {record["task_id"]}: {record["error"]}'
         optimization = metadata.get('optimization') or {}
-        if config['optimize'] and record.get('agent_success') and optimization.get('error'):
-            return f'Optimizer failed on task {record["task_id"]}: {optimization["error"]}'
+        if config['optimize'] and record.get('agent_success'):
+            stage = metadata.get('optimization_stage') or {}
+            if (optimization.get('error') or stage.get('status') in ('failed', 'timed_out')
+                    or not optimization.get('success') or not optimization.get('optimized')):
+                return f'Optimizer failed on task {record["task_id"]}: {optimization.get("error") or stage.get("status") or "missing successful optimizer result"}'
         if record.get('evaluation_status') == 'passed':
             for key in ('speedup', 'baseline_latency_ms', 'candidate_latency_ms'):
                 value = record.get(key)

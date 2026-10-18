@@ -132,7 +132,7 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
     env["CUDA_VISIBLE_DEVICES"] = str(config.gpu_id)
     # Explicit config gates keep running legacy batches on their old protocol.
     for key in ('KERNELAGENT_FAIR_COMPARISON', 'KERNELAGENT_RESPONSE_CACHE_DIR',
-                'KERNELAGENT_RESPONSE_CACHE_EVENTS'):
+                'KERNELAGENT_RESPONSE_CACHE_EVENTS', 'KERNELAGENT_TEST_TIMEOUT_S'):
         env.pop(key, None)
     if config.fair_comparison:
         env['KERNELAGENT_FAIR_COMPARISON'] = '1'
@@ -140,6 +140,7 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
         env['KERNELAGENT_RESPONSE_CACHE_EVENTS'] = str(
             config.resolved_output_root() / config.experiment_name / 'llm_response_cache_events.jsonl')
         env['TRITON_F32_DEFAULT'] = 'ieee'
+        env['KERNELAGENT_TEST_TIMEOUT_S'] = str(config.agent_test_timeout_s)
     # Reduce allocator fragmentation on memory-heavy L1 tasks (e.g. the
     # 4096x393216 elementwise problems).  Applied to generation, optimization
     # and evaluation children uniformly so both A/B arms see the same setting.
@@ -296,6 +297,22 @@ def _agent_candidate_count(metadata: dict[str, Any]) -> int | None:
         seeds = list(Path(session_dir).glob("seed_*.py"))
         return len(seeds) if seeds else None
     return None
+
+
+def optimization_stage_status(requested, agent_success, metadata, timed_out=False):
+    metadata = metadata or {}
+    if not requested:
+        status = 'not_requested'
+    elif not agent_success:
+        status = 'generation_unavailable'
+    elif timed_out:
+        status = 'timed_out'
+    elif metadata.get('success') and metadata.get('optimized'):
+        status = 'completed'
+    else:
+        status = 'failed'
+    return {'requested': requested, 'status': status,
+            'valid_for_effect_comparison': status in ('not_requested', 'completed')}
 
 
 def _result_status(
@@ -700,6 +717,8 @@ def run_experiment(
                 str(config.optimization_max_no_improvement),
                 "--gpu-id",
                 str(config.gpu_id),
+                '--seed',
+                str(config.random_seed),
             ]
             for architecture in config.gpu_arch:
                 optimization_command.extend(["--gpu-arch", architecture])
@@ -858,6 +877,8 @@ def run_experiment(
                 "kernelagent": agent_metadata,
                 "benchmark": evaluation or {},
                 "optimization": optimization_metadata or {},
+                'optimization_stage': optimization_stage_status(
+                    config.optimize, agent_success, optimization_metadata, optimization_timed_out),
                 "start_kernel": {
                     "reused": reused_start_kernel is not None,
                     "source": reused_start_kernel,
@@ -932,5 +953,12 @@ def run_experiment(
             f"[{task_id}] {task_name}: {status}"
             + (f" ({speedup:.3f}x)" if speedup is not None else "")
         )
+
+        # Persist evidence before stopping; do not start another task during the
+        # monitor's 60-second interval after a broken optimization treatment.
+        if config.fair_comparison and config.optimize and agent_success:
+            stage = result.metadata.get("optimization_stage") or {}
+            if not stage.get("valid_for_effect_comparison"):
+                raise RuntimeError(f"Optimization stage failed on task {task_id}: {stage.get('status')}")
 
     return run_dir

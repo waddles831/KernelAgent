@@ -38,3 +38,18 @@ def test_mock_fallback_detected_before_task_completion(tmp_path):
     logs.mkdir(parents=True)
     (logs / 'kernelagent.log').write_text('Generating 4 seeds (mock implementation)')
     assert 'mock implementation' in audit_logs(tmp_path)
+
+
+def test_missing_optimizer_metadata_does_not_silently_pass():
+    record = dict(task_id=1, agent_success=True, evaluation_status='incorrect', metadata={})
+    settings = config()
+    settings['optimize'] = True
+    assert 'missing successful optimizer result' in audit([record], settings)
+
+
+def test_unchanged_but_successful_optimization_is_valid():
+    record = dict(task_id=1, agent_success=True, evaluation_status='incorrect',
+                  metadata={'optimization': {'success': True, 'optimized': True, 'kernel_changed': False}})
+    settings = config()
+    settings['optimize'] = True
+    assert audit([record], settings) is None
