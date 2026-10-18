@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import random
+import statistics
 import sys
 import tempfile
 import time
@@ -205,6 +206,25 @@ def _gpu_benchmark_lock(lock_id: str) -> Iterator[str]:
             yield str(lock_path)
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _measure_pair(reference, candidate, bench, *, warmup, rep, repeats=1):
+    """Alternate timing order, retain samples, aggregate without picking winners."""
+    samples = {"baseline": [], "candidate": []}
+    for repeat in range(repeats):
+        order = [("baseline", reference), ("candidate", candidate)]
+        if repeat % 2:
+            order.reverse()
+        for name, function in order:
+            value = float(bench(function, warmup=warmup, rep=rep, return_mode="mean"))
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"Invalid {name} benchmark latency: {value}")
+            samples[name].append(value)
+    return (statistics.median(samples["baseline"]),
+            statistics.median(samples["candidate"]),
+            {"repeats": repeats, "aggregation": "median", "order": "alternating",
+             "baseline_samples_ms": samples["baseline"],
+             "candidate_samples_ms": samples["candidate"]})
 
 
 def _set_architecture(architectures: list[str]) -> None:
@@ -441,20 +461,14 @@ def main() -> int:
 
             with _gpu_benchmark_lock(args.gpu_lock_id) as lock_path:
                 payload["metadata"]["benchmark_lock"] = lock_path
-                baseline_ms = triton.testing.do_bench(
-                    run_reference,
-                    warmup=args.warmup_ms,
-                    rep=args.rep_ms,
-                    return_mode="mean",
+                from .fairness import enabled
+                baseline_ms, candidate_ms, sampling = _measure_pair(
+                    run_reference, run_candidate, triton.testing.do_bench,
+                    warmup=args.warmup_ms, rep=args.rep_ms,
+                    repeats=3 if enabled() else 1,
                 )
-                baseline_ms = float(baseline_ms)
                 payload["baseline_latency_ms"] = baseline_ms
-                candidate_ms = triton.testing.do_bench(
-                    run_candidate,
-                    warmup=args.warmup_ms,
-                    rep=args.rep_ms,
-                    return_mode="mean",
-                )
+                payload["metadata"]["benchmark_sampling"] = sampling
             candidate_ms = float(candidate_ms)
             payload["candidate_latency_ms"] = candidate_ms
             payload["speedup"] = baseline_ms / candidate_ms

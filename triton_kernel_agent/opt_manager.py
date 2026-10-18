@@ -35,6 +35,7 @@ Example:
 
 import json
 import logging
+import math
 import multiprocessing as mp
 import tempfile
 from pathlib import Path
@@ -479,8 +480,23 @@ class OptimizationManager:
             initial_kernel, problem_file
         )
 
+        # The verified initial program is a legitimate search incumbent. In fair
+        # experiments its actual measured latency must reach the strategy before
+        # any mutation; otherwise one rejected sample leaves best_time=inf.
+        from kernelbench_runner.fairness import enabled
+        if enabled():
+            if not math.isfinite(initial_kernel_time) or initial_kernel_time <= 0:
+                return {"success": False, "kernel_code": None,
+                        "best_time_ms": float("inf"), "total_rounds": 0,
+                        "top_kernels": [], "memory": self._write_memory_evidence(),
+                        "error": "Initial kernel benchmark did not produce a finite positive latency"}
+            initial_entry.metrics.time_ms = initial_kernel_time
+            self.database.add_program(initial_entry)
+            self.database.save()
+
         # Round loop
         round_num = 0
+        round_outcomes = []
         for round_num in range(1, max_rounds + 1):
             self.logger.info("")
             self.logger.info(f"{'=' * 20} ROUND {round_num}/{max_rounds} {'=' * 20}")
@@ -499,6 +515,18 @@ class OptimizationManager:
                 test_code,
                 pytorch_baseline,
             )
+
+            if enabled() and (len(results) != len(candidates)
+                              or any(r.get("traceback") for r in results)):
+                self._write_memory_evidence()
+                raise RuntimeError("Optimization worker crashed or returned no result; "
+                                   "retaining the initial program cannot complete this treatment")
+
+            round_outcomes.append({
+                "round": round_num, "workers_returned": len(results),
+                "workers_succeeded": sum(bool(r.get("success")) for r in results),
+                "errors": [r.get("error") for r in results if r.get("error")],
+            })
 
             # 3. Update strategy with results
             self.strategy.update_with_results(results, round_num)
@@ -544,6 +572,8 @@ class OptimizationManager:
             "pytorch_baseline_ms": pytorch_baseline,
             "pytorch_compile_ms": pytorch_compile_time,
             "initial_kernel_time_ms": initial_kernel_time,
+            "round_outcomes": round_outcomes,
+            "selected_program_id": best.program_id if best else None,
             "memory": memory_info,
             "top_kernels": [
                 {

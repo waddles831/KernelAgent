@@ -9,8 +9,8 @@ set -euo pipefail
 # 95: cross entropy; 97: attention; 98/99: KL / triplet loss.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export TASK_IDS='1,5,40,42,47,49,63,64,82,83,88,89,95,97,98,99'
-export REPEATS=1 OPTIMIZATION_ROUNDS=1 FAIR_COMPARISON=1 BASELINE_RUN=''
+export REPEATS=1 OPTIMIZATION_ROUNDS=3 FAIR_COMPARISON=1 BASELINE_RUN=''
 export GPU_IDS="${GPU_IDS:-0,1,2,3}"
 export GPU_WAIT_SECONDS="${GPU_WAIT_SECONDS:-86400}"
-export BATCH_NAME="${BATCH_NAME:-l1_2x2_pilot_v3_$(date -u +%Y%m%dT%H%M%SZ)_$$}"
+export BATCH_NAME="${BATCH_NAME:-l1_2x2_pilot_v4_$(date -u +%Y%m%dT%H%M%SZ)_$$}"
 exec bash "$ROOT/scripts/run_l1_2x2_continual.sh" "$@"

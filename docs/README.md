@@ -393,7 +393,7 @@ bash scripts/run_l1_2x2_pilot.sh --dry-run
 bash scripts/run_l1_2x2_pilot.sh
 ```
 
-This fixes the v3 fair protocol, one repeat, one optimization round, and four
+This fixes the v4 fair protocol, one repeat, three optimization rounds, and four
 separate GPUs, for 16 tasks x 4 arms = 64 executions. It creates fresh memory
 and a new per-batch response cache. The fixed IDs are:
 
@@ -425,7 +425,17 @@ effect comparisons. Fair runners persist the failed task then stop immediately,
 without starting the next task during the monitor's 60-second polling interval.
 Memory retrieval gives no bottleneck bonus for `unknown`, labels generation-only
 evidence as correctness-only, and excludes regressions when failures are disabled.
-Use fresh stores/cache; do not pool v2 and v3 experimental results.
+Protocol v4 also registers the verified initial kernel with its measured latency
+before search. A rejected/truncated mutation retains that incumbent as a valid
+completed no-gain outcome, with failed-attempt evidence preserved, rather than
+turning its time into infinity. Nonfinite initial benchmark times still stop the
+arm. `round_outcomes` and `selected_program_id` expose this distinction.
+Fair final evaluation alternates reference/candidate timing order for three
+samples each and reports the median latency of each side. All six raw samples
+are retained in `benchmark_sampling`; this reduces sensitivity to a single
+transient baseline slowdown without choosing the fastest result. It does not
+replace independent experiment repeats or GPU rotation for a full study.
+Use fresh stores/cache; do not pool results across protocol versions.
 
 After completion or an early stop, generate an offline summary with:
 

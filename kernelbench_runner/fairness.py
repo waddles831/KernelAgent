@@ -6,7 +6,7 @@ sandbox or a proof of arbitrary code's numerical behavior.
 import ast
 import os
 
-FAIRNESS_PROTOCOL = 'replay-ordered-fp32-ieee-v3'
+FAIRNESS_PROTOCOL = 'replay-ordered-fp32-ieee-v4'
 PRECISION_POLICY = 'fp32_ieee_v2'
 
 
