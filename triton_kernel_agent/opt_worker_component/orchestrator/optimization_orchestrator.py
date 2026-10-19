@@ -972,6 +972,7 @@ class OptimizationOrchestrator:
             # Extract code
             optimized_kernel = self.verification_worker._extract_code_from_response(
                 response_text,
+                prefer_kernel_function=True,
             )
 
             if not optimized_kernel or len(optimized_kernel) < 100:

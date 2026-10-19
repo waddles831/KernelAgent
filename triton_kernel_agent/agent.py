@@ -394,7 +394,7 @@ if __name__ == "__main__":
                     for i, response in enumerate(responses):
                         kernel_code = self._extract_code_from_response(
                             response.content,
-                            prefer_kernel_function=self._has_multiple_tests,
+                            prefer_kernel_function=True,
                         )
                         if kernel_code:
                             kernels.append(kernel_code)
@@ -413,7 +413,7 @@ if __name__ == "__main__":
                         )
                         kernel_code = self._extract_code_from_response(
                             response_text,
-                            prefer_kernel_function=self._has_multiple_tests,
+                            prefer_kernel_function=True,
                         )
 
                         if kernel_code:

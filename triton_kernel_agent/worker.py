@@ -442,7 +442,7 @@ class VerificationWorker:
                 # Extract refined kernel from response
                 refined_kernel = self._extract_code_from_response(
                     response_text,
-                    prefer_kernel_function=getattr(self, "_has_multiple_tests", False),
+                    prefer_kernel_function=True,
                 )
                 malformed_reason = self._validate_kernel_candidate(refined_kernel)
 
