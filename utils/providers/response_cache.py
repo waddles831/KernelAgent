@@ -47,7 +47,10 @@ def replay_responses(endpoint, provider, params, produce):
         event = {'cache_key': key, 'cache_hit': hit, 'time': time.time(),
                  'responses': len(responses), 'actual_api_calls': 0 if hit else (
                      params.get('n', 1) if 'deepseek.com' in endpoint else 1),
-                 'original_usage': [r.usage for r in responses]}
+                 'original_usage': [r.usage for r in responses],
+                 'finish_reasons': [r.finish_reason for r in responses],
+                 'original_elapsed_s': [r.elapsed_s for r in responses],
+                 'request_metadata': [r.request_metadata for r in responses]}
         with Path(events).open('a') as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
             stream.write(json.dumps(event) + '\n')

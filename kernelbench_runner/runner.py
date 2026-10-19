@@ -132,10 +132,14 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
     env["CUDA_VISIBLE_DEVICES"] = str(config.gpu_id)
     # Explicit config gates keep running legacy batches on their old protocol.
     for key in ('KERNELAGENT_FAIR_COMPARISON', 'KERNELAGENT_RESPONSE_CACHE_DIR',
-                'KERNELAGENT_RESPONSE_CACHE_EVENTS', 'KERNELAGENT_TEST_TIMEOUT_S', 'KERNELAGENT_LLM_TIMEOUT_S'):
+                'KERNELAGENT_RESPONSE_CACHE_EVENTS', 'KERNELAGENT_TEST_TIMEOUT_S', 'KERNELAGENT_LLM_TIMEOUT_S',
+                'KERNELAGENT_LLM_POLICY', 'KERNELAGENT_LLM_EVENTS'):
         env.pop(key, None)
     if config.fair_comparison:
         env['KERNELAGENT_FAIR_COMPARISON'] = '1'
+        env['KERNELAGENT_LLM_POLICY'] = config.llm_policy
+        env['KERNELAGENT_LLM_EVENTS'] = str(
+            config.resolved_output_root() / config.experiment_name / 'llm_request_events.jsonl')
         env['KERNELAGENT_RESPONSE_CACHE_DIR'] = str(Path(config.response_cache_dir).resolve())
         env['KERNELAGENT_RESPONSE_CACHE_EVENTS'] = str(
             config.resolved_output_root() / config.experiment_name / 'llm_response_cache_events.jsonl')

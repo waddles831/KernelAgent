@@ -16,6 +16,7 @@
 
 import os
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 from typing import Any
@@ -82,20 +83,44 @@ class OpenAICompatibleProvider(BaseProvider):
             raise RuntimeError(f"{self.name} client not available")
 
         api_params = self._build_api_params(model_name, messages, **kwargs)
-        response = self.client.chat.completions.create(**api_params)
-        logging.getLogger(__name__).info(
-            "OpenAI chat response (single): %s",
-            getattr(response, "model_dump", lambda: str(response))(),
-        )
+        response, elapsed, metadata = self._request(api_params, kwargs.get('phase', 'generation'))
+        return self._response(response, response.choices[0], model_name, elapsed, metadata)
 
-        return LLMResponse(
-            content=response.choices[0].message.content,
-            model=model_name,
-            provider=self.name,
-            usage=response.usage.dict()
-            if hasattr(response, "usage") and response.usage
-            else None,
+    def _request(self, params, phase):
+        from . import phase_policy
+        endpoint = str(getattr(self.client, 'base_url', '') or self.base_url or '')
+        calibrated = phase_policy.enabled(endpoint)
+        metadata = {'phase': phase, 'policy': phase_policy.POLICY_VERSION if calibrated else 'legacy',
+                    'max_tokens': params.get('max_tokens', params.get('max_completion_tokens'))}
+        if calibrated:
+            metadata.update(phase_policy.profile(phase))
+            metadata['max_tokens'] = params.get('max_tokens', params.get('max_completion_tokens'))
+            metadata['deadline_s'] = min(metadata['deadline_s'], float(os.environ.get('KERNELAGENT_LLM_TIMEOUT_S', '1200')))
+        started = time.monotonic()
+        try:
+            response = (phase_policy.create_completion(self.client, params, metadata['deadline_s'])
+                        if calibrated else self.client.chat.completions.create(**params))
+        except Exception as exc:
+            phase_policy.record_event({**metadata, 'elapsed_s': time.monotonic() - started,
+                                       'status': 'error', 'error_type': type(exc).__name__})
+            raise
+        return response, time.monotonic() - started, metadata
+
+    def _response(self, response, choice, model_name, elapsed, metadata):
+        from .phase_policy import record_event
+        result = LLMResponse(
+            content=choice.message.content or '', model=model_name, provider=self.name,
+            usage=response.usage.dict() if getattr(response, 'usage', None) else None,
+            response_id=getattr(response, 'id', None),
+            finish_reason=getattr(choice, 'finish_reason', None), elapsed_s=elapsed,
+            request_metadata=metadata,
         )
+        event = {**metadata, 'status': 'completed', 'elapsed_s': elapsed,
+                 'finish_reason': result.finish_reason, 'response_id': result.response_id,
+                 'content_chars': len(result.content), 'usage': result.usage}
+        record_event(event)
+        logging.getLogger(__name__).info('LLM response: %s', event)
+        return result
 
     def get_multiple_responses(
         self, model_name: str, messages: list[dict[str, str]], n: int = 1, **kwargs
@@ -122,23 +147,9 @@ class OpenAICompatibleProvider(BaseProvider):
                 return [future.result() for future in futures]
 
         api_params = self._build_api_params(model_name, messages, n=n, **kwargs)
-        response = self.client.chat.completions.create(**api_params)
-        logging.getLogger(__name__).info(
-            "OpenAI chat response (multi): %s",
-            getattr(response, "model_dump", lambda: str(response))(),
-        )
-
-        return [
-            LLMResponse(
-                content=choice.message.content,
-                model=model_name,
-                provider=self.name,
-                usage=response.usage.dict()
-                if hasattr(response, "usage") and response.usage
-                else None,
-            )
-            for choice in response.choices
-        ]
+        response, elapsed, metadata = self._request(api_params, kwargs.get('phase', 'generation'))
+        return [self._response(response, choice, model_name, elapsed, metadata)
+                for choice in response.choices]
 
     def _build_api_params(
         self, model_name: str, messages: list[dict[str, str]], **kwargs
@@ -164,6 +175,15 @@ class OpenAICompatibleProvider(BaseProvider):
             params["max_completion_tokens"] = max_tokens_value
         else:
             params["max_tokens"] = max_tokens_value
+
+        from . import phase_policy
+        endpoint = str(getattr(self.client, 'base_url', '') or self.base_url or '')
+        if phase_policy.enabled(endpoint):
+            settings = phase_policy.profile(kwargs.get('phase', 'generation'))
+            params['max_tokens'] = min(settings['max_tokens'], self.get_max_tokens_limit(model_name))
+            params['reasoning_effort'] = settings['reasoning_effort']
+            params['extra_body'] = {'thinking': {'type': 'disabled' if settings['reasoning_effort'] == 'none' else 'enabled'}}
+            params.pop('temperature', None)  # Ignored for this model; keep cache keys honest.
 
         # Add n parameter if specified
         if "n" in kwargs:

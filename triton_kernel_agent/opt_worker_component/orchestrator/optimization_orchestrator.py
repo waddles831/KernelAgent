@@ -949,19 +949,19 @@ class OptimizationOrchestrator:
         self.logger.info(f"[{round_num}] Generating optimized kernel...")
         try:
             messages = [{"role": "user", "content": opt_prompt}]
-            # Request up to the provider's declared limit: for reasoning models
-            # (e.g. deepseek-flash) the chain-of-thought counts against the
-            # completion budget, and a lower cap can yield an empty reply.
+            # Keep the legacy request bounded. The versioned DeepSeek phase
+            # policy separately sets its effective thinking and token budget.
             max_tokens = 24576
             try:
                 max_tokens = max(
-                    max_tokens, int(self.provider.get_max_tokens_limit(self.model))
+                    max_tokens, min(32768, int(self.provider.get_max_tokens_limit(self.model)))
                 )
             except Exception:
                 pass
             response_text = self.verification_worker._call_llm(
                 messages,
                 max_tokens=max_tokens,
+                phase="optimization",
             )
 
             # Save response
@@ -1058,6 +1058,7 @@ class OptimizationOrchestrator:
                 self.model,
                 messages,
                 max_tokens=2048,
+                phase="reflexion",
             )
             response_text = response.content
 

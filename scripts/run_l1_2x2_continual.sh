@@ -139,6 +139,9 @@ api_host = urlparse(os.environ['API_BASE_URL']).hostname or ''
 plan['api_transport'] = {'host': api_host, 'environment_proxy_bypassed': proxy_bypass(api_host)}
 fair = os.environ['FAIR_COMPARISON'] == '1'
 plan['fairness_protocol'] = FAIRNESS_PROTOCOL if fair else 'legacy'
+from utils.providers.phase_policy import POLICY_VERSION, PROFILES
+calibrated = fair and api_host == 'api.deepseek.com'
+plan['llm_policy'] = {'version': POLICY_VERSION, 'profiles': PROFILES, 'transport_retries': 1} if calibrated else {'version': 'legacy'}
 for repeat in range(1, int(os.environ['REPEATS']) + 1):
     for arm_index, (arm, optimize, mode) in enumerate(arms):
         name = f'r{repeat:02d}_{arm}'
@@ -154,7 +157,7 @@ for repeat in range(1, int(os.environ['REPEATS']) + 1):
                       memory_dir=str(batch / 'memory' / name),
                       memory_snapshot_dir=None, memory_snapshot_label=None,
                       memory_record_generation_traces=True, starting_kernel_root=None)
-        config.update(fair_comparison=fair, response_cache_dir=(
+        config.update(fair_comparison=fair, llm_policy=POLICY_VERSION if calibrated else 'legacy', response_cache_dir=(
             str(batch / 'response_cache' / f'r{repeat:02d}') if fair else None))
         RunnerConfig(**config).validate()
         if baseline and arm == 'o_minus_m_minus':

@@ -252,7 +252,7 @@ class TritonKernelAgent:
 
                 # Call LLM API
                 messages = [{"role": "user", "content": prompt}]
-                response_text = self._call_llm(messages, max_tokens=24000)
+                response_text = self._call_llm(messages, max_tokens=24000, phase="test_generation")
                 self.logger.info("Raw test generation response:\n%s", response_text)
 
                 # Extract test code from response
@@ -387,6 +387,7 @@ if __name__ == "__main__":
                         n=num_seeds,
                         temperature=0.8,
                         max_tokens=max_completion_tokens,
+                        phase="generation",
                         high_reasoning_effort=self.high_reasoning_effort,
                     )
 
@@ -407,6 +408,7 @@ if __name__ == "__main__":
                         response_text = self._call_llm(
                             messages,
                             max_tokens=max_completion_tokens,
+                            phase="generation",
                             temperature=0.8 + (i * 0.1),
                         )
                         kernel_code = self._extract_code_from_response(

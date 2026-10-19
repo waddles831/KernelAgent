@@ -134,6 +134,7 @@ class BottleneckAnalyzer:
             messages=[{"role": "user", "content": prompt}],
             logger=self.logger,
             max_tokens=16384,
+            phase="analysis",
         )
 
         if self.enable_debug and self.logs_dir:

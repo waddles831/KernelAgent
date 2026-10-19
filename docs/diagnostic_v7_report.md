@@ -72,3 +72,5 @@ O−/M+ 的 LayerNorm 只有 0.242×：源代码把大行的归约与输出串�
 - [v6 空回复历史修复证据](../runs/l1_2x2_pilot_v6_20261019T030137Z_4057512/repair_checks_history/repair_report.md)
 
 原始 runs 为本地保留产物，不随 Git 提交分发。四组各自的 `task_results.jsonl`、health JSON、memory stores、worker 日志及 response_cache 均保留在上述批次目录。
+
+后续修复与新协议见 [v8 分阶段校准](deepseek_phase_calibration.md)。本文件保留 v7 的原始结果，不混入新协议样本。

@@ -41,6 +41,14 @@ def _record_compat_key(compat: dict[str, Any] | None) -> str | None:
     return compatibility_key(compat)
 
 
+def _applicability_match(query, source):
+    # Environment and a boilerplate class name do not establish transferability.
+    generic = {'reshape', 'transpose', 'cat', 'normalization'}
+    shared = (set(query.get('op_hints') or []) & set(source.get('op_hints') or [])) - generic
+    same_source = query.get('source_sha256') and query.get('source_sha256') == source.get('source_sha256')
+    return bool(shared or same_source)
+
+
 def _item_from_summary(
     summary: dict[str, Any],
     *,
@@ -76,6 +84,7 @@ def _item_from_summary(
         "bottleneck_match": _known_bottleneck_match(summary.get("bottleneck_category"), bottleneck),
         "bottleneck_category": summary.get("bottleneck_category"),
         "task_similarity": sim,
+        "applicability_match": _applicability_match(task_features, predicate),
         "same_task": int(current_task_id) in [int(t) for t in source_task_ids],
         "source_task_ids": source_task_ids,
         "action": summary.get("action"),
@@ -126,6 +135,7 @@ def _item_from_attempt(
         "bottleneck_match": _known_bottleneck_match(attempt.get("bottleneck_category"), bottleneck),
         "bottleneck_category": attempt.get("bottleneck_category"),
         "task_similarity": task_similarity(task_features, attempt.get("task_features") or {}),
+        "applicability_match": _applicability_match(task_features, attempt.get("task_features") or {}),
         "same_task": int(attempt.get("task_id", -1)) == int(current_task_id),
         "source_task_ids": [attempt.get("task_id")],
         "action": action_text,
@@ -177,6 +187,7 @@ def _item_from_task_result(
         "bottleneck_match": False,
         "bottleneck_category": None,
         "task_similarity": task_similarity(task_features, source_features),
+        "applicability_match": _applicability_match(task_features, source_features),
         "same_task": int(record.get("task_id", -1)) == int(current_task_id),
         "source_task_ids": [record.get("task_id")],
         "action": "final verified program for a similar task",
@@ -278,6 +289,7 @@ def retrieve_measured(
         "excluded_same_task": 0,
         "excluded_incompatible": 0,
         "excluded_failures": 0,
+        "excluded_irrelevant": 0,
         "foreign_used": False,
     }
 
@@ -299,6 +311,13 @@ def retrieve_measured(
             )
         if not include_failures and item.get("is_failure"):
             stats["excluded_failures"] += 1
+            continue
+        # A measured, tagged action on the same known bottleneck may transfer
+        # across operator families; otherwise require an actual operator match.
+        transferable = (item.get('bottleneck_match') and item.get('measurement_available')
+                        and bool(item.get('transformation_tags')) and not item.get('is_failure'))
+        if not item.get('applicability_match') and not transferable:
+            stats['excluded_irrelevant'] += 1
             continue
         filtered.append(item)
 

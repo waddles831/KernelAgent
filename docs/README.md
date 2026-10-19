@@ -50,10 +50,11 @@ otherwise end up in logs/artifacts). The tracked example
 `configs/kernelbench_l1.example.json` uses a different model and must not be
 edited; use a temporary config or CLI overrides instead.
 
-Note: `deepseek-flash` is a reasoning model whose reasoning tokens count against
-the completion budget. `utils/providers/openai_provider.py` raises its limit to
-32768; without that, reasoning-heavy tasks return empty content and the
-generation stage fails.
+Note: DeepSeek thinking consumes the same output-token budget as answer content.
+The v8 fair launcher pins `llm_policy=phase-v1`: code generation/optimization use
+64K tokens and low effort, while analysis/reflexion disable thinking. The API's
+393216-token maximum is separate from these experimental budgets. See
+[phase calibration](deepseek_phase_calibration.md) for deadlines and verification.
 
 ## Preflight checks
 
@@ -401,7 +402,7 @@ bash scripts/run_l1_2x2_pilot.sh --dry-run
 bash scripts/run_l1_2x2_pilot.sh
 ```
 
-This fixes the v7 fair protocol, one repeat, three optimization rounds, and four
+This fixes the v8 fair protocol, one repeat, three optimization rounds, and four
 separate GPUs, for 16 tasks x 4 arms = 64 executions. It creates fresh memory
 and a new per-batch response cache. The fixed IDs are:
 
@@ -448,8 +449,8 @@ only required positional model state is forwarded, never constructor scalars
 or parameters guessed by name. The timing execution probe releases its output
 before measurements, and NCU warmups do not retain previous outputs. This fixes
 task 49 signature mismatches and task 63's retained 8-GiB output OOM.
-Fair provider clients honor `llm_timeout_s` with a 30-second connection window
-and the SDK's existing bounded retries. Provider failures retain their cause,
+Legacy provider clients honor `llm_timeout_s` with a 30-second connection window
+and the SDK's bounded retries; phase-v1 uses the shorter per-phase total deadlines below. Provider failures retain their cause,
 stop without route/mock fallback, and are recorded as infrastructure errors;
 ordinary incorrect candidates still follow the fixed search budget.
 The local v6 pilot inherits the shell's domain-specific proxy bypass. On this
@@ -457,10 +458,19 @@ server, `/root/.bashrc` includes `api.deepseek.com`, `deepseek.com` and
 `.deepseek.com` in both `NO_PROXY` and `no_proxy`, preserving other proxy rules.
 Source the file in an existing interactive terminal to activate the change.
 `plan.json` records the API hostname and whether its environment proxy is bypassed.
-Fair clients use five SDK retries (six total transport attempts), never retries
-based on response quality. Both direct and proxied long-request probes succeeded
+Legacy clients use five SDK retries. The v8 DeepSeek phase policy allows one
+transport retry within the same total request deadline; it never retries based
+on response quality. Both direct and proxied long-request probes succeeded
 in the v5 audit, so the intermittent connection failure is not attributed solely
 to the proxy. Full failed-worker error chains/tracebacks are retained per round.
+Protocol v8 adds phase budgets, explicit thinking settings, cancellable HTTP
+request deadlines, request telemetry, and applicability-gated memory retrieval.
+The per-arm `llm_request_events.jsonl` records actual requests' phase, budget,
+finish_reason, elapsed time, response ID and usage, or typed failure. Cache hits
+remain marked in `llm_response_cache_events.jsonl`; their elapsed/usage values
+refer to the original request. `plan.json` snapshots all phase profiles. No
+credentials, prompts or raw reasoning are included in request telemetry.
+
 Protocol v7 records empty/incomplete optimization generations as failed attempts
 before the next round, so feedback changes subsequent prompts instead of replaying
 the same empty response. Replayed empty responses remain failed samples, never

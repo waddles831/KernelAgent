@@ -152,10 +152,12 @@ def task_similarity(a: dict[str, Any], b: dict[str, Any]) -> float:
         weight += 1.0
 
     # Model class name match (weak).
-    if a.get("model_class") and a.get("model_class") == b.get("model_class"):
+    generic_classes = {None, "", "Model", "ModelNew"}
+    if (a.get("model_class") not in generic_classes
+            and a.get("model_class") == b.get("model_class")):
         score += 0.5
         weight += 0.5
-    elif a.get("model_class") or b.get("model_class"):
+    elif a.get("model_class") not in generic_classes or b.get("model_class") not in generic_classes:
         weight += 0.5
 
     return round(score / weight, 4) if weight else 0.0

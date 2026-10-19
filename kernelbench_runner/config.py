@@ -47,6 +47,7 @@ class RunnerConfig:
     generation_project_contract: bool = True
     fair_comparison: bool = False
     response_cache_dir: str | None = None
+    llm_policy: str = "legacy"
     # Paired experiments: reuse fixed starting kernels instead of generating,
     # so optimization arms share identical starting points. Points at a
     # directory containing <NNN_task>/kernel_function.py (e.g. a prior seed
@@ -113,6 +114,8 @@ class RunnerConfig:
         return cls(**data)
 
     def validate(self) -> None:
+        if self.llm_policy not in ('legacy', 'phase-v1'):
+            raise ValueError('llm_policy must be legacy or phase-v1')
         if self.fair_comparison and (
             not self.response_cache_dir or self.correctness_allow_tf32
             or not self.generation_project_contract

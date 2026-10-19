@@ -109,7 +109,9 @@ def test_build_generation_memory_retrieves(tmp_path: Path):
     compat = detect_environment(model="test-model")
     store_dir = tmp_path / "snap"
     store = MemoryStore(store_dir)
-    store.append_attempts([make_attempt(task_id=40, compatibility=compat)])
+    attempt = make_attempt(task_id=40, compatibility=compat)
+    attempt["task_features"]["op_hints"] = ["relu"]
+    store.append_attempts([attempt])
     store.append_summaries(build_summaries(store.read_attempts()))
 
     config = _write_generation_config(tmp_path, mode="frozen", store_dir=store_dir)

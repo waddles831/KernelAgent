@@ -29,6 +29,9 @@ class LLMResponse:
     provider: str
     usage: dict[str, Any] | None = None
     response_id: str | None = None
+    finish_reason: str | None = None
+    elapsed_s: float | None = None
+    request_metadata: dict[str, Any] | None = None
 
 
 class BaseProvider(ABC):
