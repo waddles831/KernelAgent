@@ -519,8 +519,10 @@ class OptimizationManager:
             if enabled() and (len(results) != len(candidates)
                               or any(r.get("traceback") for r in results)):
                 self._write_memory_evidence()
+                details = "; ".join(f"worker {r.get('worker_id')}: {r.get('error_type', 'error')}: {r.get('error')}"
+                                    for r in results if r.get('error'))
                 raise RuntimeError("Optimization worker crashed or returned no result; "
-                                   "retaining the initial program cannot complete this treatment")
+                                   "retaining the initial program cannot complete this treatment. " + details)
 
             round_outcomes.append({
                 "round": round_num, "workers_returned": len(results),
@@ -711,6 +713,16 @@ class OptimizationManager:
                     }
                 )
                 self._memory_retrievals.extend(r.get("retrievals") or [])
+
+        # Preserve errors even for M- arms; debug logging previously dropped
+        # the underlying transport exception chain returned by the child.
+        failures = [{key: r.get(key) for key in
+                     ('worker_id', 'error', 'error_type', 'error_chain',
+                      'infrastructure_error', 'traceback')}
+                    for r in results if not r.get('success')]
+        if failures:
+            (self.log_dir / f'worker_failures_round_{round_num:03d}.json').write_text(
+                json.dumps(failures, indent=2) + '\n')
 
         # Log errors from failed workers
         for r in results:

@@ -450,12 +450,16 @@ def _nvidia_worker_process(
         )
 
     except Exception as e:
+        from utils.providers.errors import exception_types, is_infrastructure_error
         result_queue.put(
             {
                 "success": False,
                 "worker_id": worker_id,
                 "openai_model": openai_model,
                 "error": str(e),
+                "error_type": type(e).__name__,
+                "error_chain": exception_types(e),
+                "infrastructure_error": is_infrastructure_error(e),
                 "traceback": traceback.format_exc(),
             }
         )

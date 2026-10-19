@@ -11,3 +11,12 @@ def is_infrastructure_error(exc):
             return True
         exc = exc.__cause__ or exc.__context__
     return False
+
+
+def exception_types(exc):
+    chain, seen = [], set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        chain.append(type(exc).__name__)
+        exc = exc.__cause__ or exc.__context__
+    return chain

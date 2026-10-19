@@ -58,6 +58,9 @@ class OpenAICompatibleProvider(BaseProvider):
                 import httpx
                 client_options['timeout'] = httpx.Timeout(
                     float(os.environ.get('KERNELAGENT_LLM_TIMEOUT_S', '1200')), connect=30.0)
+                # SDK retries transport/timeouts, rate limits and server errors;
+                # it does not retry malformed or unhelpful model completions.
+                client_options['max_retries'] = 5
             if base_url:
                 self.client = OpenAI(api_key=api_key, base_url=base_url, **client_options)
             else:

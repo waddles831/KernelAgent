@@ -393,7 +393,7 @@ bash scripts/run_l1_2x2_pilot.sh --dry-run
 bash scripts/run_l1_2x2_pilot.sh
 ```
 
-This fixes the v5 fair protocol, one repeat, three optimization rounds, and four
+This fixes the v6 fair protocol, one repeat, three optimization rounds, and four
 separate GPUs, for 16 tasks x 4 arms = 64 executions. It creates fresh memory
 and a new per-batch response cache. The fixed IDs are:
 
@@ -444,6 +444,15 @@ Fair provider clients honor `llm_timeout_s` with a 30-second connection window
 and the SDK's existing bounded retries. Provider failures retain their cause,
 stop without route/mock fallback, and are recorded as infrastructure errors;
 ordinary incorrect candidates still follow the fixed search budget.
+The local v6 pilot inherits the shell's domain-specific proxy bypass. On this
+server, `/root/.bashrc` includes `api.deepseek.com`, `deepseek.com` and
+`.deepseek.com` in both `NO_PROXY` and `no_proxy`, preserving other proxy rules.
+Source the file in an existing interactive terminal to activate the change.
+`plan.json` records the API hostname and whether its environment proxy is bypassed.
+Fair clients use five SDK retries (six total transport attempts), never retries
+based on response quality. Both direct and proxied long-request probes succeeded
+in the v5 audit, so the intermittent connection failure is not attributed solely
+to the proxy. Full failed-worker error chains/tracebacks are retained per round.
 Use fresh stores/cache; do not pool results across protocol versions.
 
 After completion or an early stop, generate an offline summary with:

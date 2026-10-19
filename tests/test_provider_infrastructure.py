@@ -33,6 +33,7 @@ def test_fair_provider_honors_timeout_and_longer_connection_window(monkeypatch):
     timeout = factory.call_args.kwargs['timeout']
     assert timeout.read == 900
     assert timeout.connect == 30
+    assert factory.call_args.kwargs['max_retries'] == 5
 
 
 def test_optimizer_generation_does_not_hide_provider_failure(monkeypatch, tmp_path):
@@ -49,3 +50,12 @@ def test_optimizer_generation_does_not_hide_provider_failure(monkeypatch, tmp_pa
     instance.artifact_dir = tmp_path
     with pytest.raises(RuntimeError, match='provider unavailable'):
         instance._generate_optimized_kernel('prompt', 1)
+
+
+
+
+def test_exception_chain_includes_wrapped_transport_cause():
+    from utils.providers.errors import exception_types
+    outer = RuntimeError('wrapper')
+    outer.__cause__ = ConnectionError('transport')
+    assert exception_types(outer) == ['RuntimeError', 'ConnectionError']

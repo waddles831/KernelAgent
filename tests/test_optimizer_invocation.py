@@ -61,3 +61,30 @@ def test_fair_benchmark_error_is_not_silenced_as_infinite_success(monkeypatch):
     monkeypatch.setattr(module.tt, 'do_bench', Mock(side_effect=RuntimeError('CUDA out of memory')))
     with pytest.raises(RuntimeError, match='out of memory'):
         module._benchmark(lambda: None, (), [], 'candidate')
+
+
+def test_worker_retains_provider_error_chain(monkeypatch, tmp_path):
+    import queue
+    from triton_kernel_agent.platform.nvidia import _nvidia_worker_process
+    import triton_kernel_agent.opt_worker as worker_module
+    APITimeoutError = type('APITimeoutError', (Exception,), {})
+    class Worker:
+        def __init__(self, **kwargs): pass
+        def optimize_kernel(self, **kwargs): raise APITimeoutError('request timed out')
+    monkeypatch.setattr(worker_module, 'OptimizationWorker', Worker)
+    problem = tmp_path/'problem.py'
+    problem.write_text('')
+    results = queue.Queue()
+    _nvidia_worker_process(
+        worker_id=0, kernel_code='initial', known_time=1.0, parent_id='initial',
+        problem_file=problem, test_code=[], workdir=tmp_path/'worker',
+        log_dir=tmp_path/'logs', result_queue=results, benchmark_lock=None,
+        profiling_semaphore=None, pytorch_baseline=1.0, bottleneck_id=1,
+        openai_model='test', high_reasoning_effort=False, bottleneck_override=None,
+        worker_kwargs={}, prior_history=[], prior_reflexions=[], baseline_metrics=None,
+        gpu_id=0,
+    )
+    result = results.get_nowait()
+    assert result['infrastructure_error']
+    assert result['error_chain'] == ['APITimeoutError']
+    assert 'APITimeoutError' in result['traceback']

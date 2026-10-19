@@ -133,6 +133,10 @@ baseline = Path(os.environ['BASELINE_RUN']).resolve() if os.environ['BASELINE_RU
 baseline_config = json.loads((baseline / 'config.json').read_text()) if baseline else None
 gpu_ids = [int(g) for g in os.environ['GPU_IDS'].split(',')] if os.environ['GPU_IDS'] else None
 plan['execution'] = 'parallel-one-arm-per-gpu' if gpu_ids else 'serial'
+from urllib.parse import urlparse
+from urllib.request import proxy_bypass
+api_host = urlparse(os.environ['API_BASE_URL']).hostname or ''
+plan['api_transport'] = {'host': api_host, 'environment_proxy_bypassed': proxy_bypass(api_host)}
 fair = os.environ['FAIR_COMPARISON'] == '1'
 plan['fairness_protocol'] = FAIRNESS_PROTOCOL if fair else 'legacy'
 for repeat in range(1, int(os.environ['REPEATS']) + 1):
