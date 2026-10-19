@@ -440,6 +440,8 @@ def _nvidia_worker_process(
                 "openai_model": openai_model,
                 "ptx_hash": metrics.get("best_ptx_hash"),
                 "attempt": attempt_data,
+                "attempt_error": (attempt_data or {}).get("error_message"),
+                "attempt_failure_stage": (attempt_data or {}).get("failure_stage"),
                 "reflexion": reflexion_data,
                 # Full collected trajectory (present only when memory is on).
                 "attempts": metrics.get("attempts"),

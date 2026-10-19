@@ -85,12 +85,13 @@ class OptimizationAttempt:
     combined_sol_pct: float = 0.0
     passed_verification: bool = False
     error_message: str = ""
+    failure_stage: str = ""
 
     def format_for_prompt(self) -> str:
         """Format attempt for inclusion in optimization prompt."""
         status = "✓ IMPROVED" if self.is_improvement else "✗ NO IMPROVEMENT"
         if not self.passed_verification:
-            status = "✗ FAILED VERIFICATION"
+            status = "✗ FAILED " + (self.failure_stage or "verification").upper()
 
         perf_change = f"{abs(self.improvement_pct):.1f}% {'faster' if self.improvement_pct > 0 else 'slower'}"
 
@@ -308,6 +309,8 @@ class OptimizationOrchestrator:
         self.attempt_history: deque[OptimizationAttempt] = deque(maxlen=10)
         self.reflexions: list[Reflexion] = []
         self.history_size: int = 5
+        self._invocation_attempts: list[OptimizationAttempt] = []
+        self._invocation_reflexions: list[Reflexion] = []
 
         # Initialize from prior history if provided (shared from beam search manager)
         if prior_history:
@@ -349,6 +352,10 @@ class OptimizationOrchestrator:
         self.logger.info("=" * 80)
         self.logger.info("Starting hardware-guided optimization")
         self.logger.info("=" * 80)
+
+        # Prior history is prompt context, not a new observation in this call.
+        self._invocation_attempts = []
+        self._invocation_reflexions = []
 
         # Initialize state
         current_kernel = kernel_code
@@ -517,7 +524,10 @@ class OptimizationOrchestrator:
             # Generate optimized kernel
             optimized_kernel = self._generate_optimized_kernel(opt_prompt, round_num)
             if not optimized_kernel:
-                error_feedback = "Failed to extract valid kernel code. Please provide complete kernel wrapped in ```python blocks."
+                error_feedback = "Kernel generation returned no complete code (empty or incomplete response). Return a complete kernel_function in a python code block."
+                current_attempt.failure_stage = "generation"
+                current_attempt.error_message = error_feedback
+                self._record_attempt(current_attempt)
                 continue
 
             # Verify and refine
@@ -533,8 +543,9 @@ class OptimizationOrchestrator:
                 )
                 # Record failed attempt
                 current_attempt.passed_verification = False
+                current_attempt.failure_stage = "verification"
                 current_attempt.error_message = error_feedback
-                self.attempt_history.append(current_attempt)
+                self._record_attempt(current_attempt)
                 continue
 
             error_feedback = ""
@@ -591,12 +602,13 @@ class OptimizationOrchestrator:
                 current_attempt.combined_sol_pct = new_sol
 
             # Add attempt to history
-            self.attempt_history.append(current_attempt)
+            self._record_attempt(current_attempt)
 
             # Generate reflexion for this attempt
             reflexion = self._generate_reflexion(current_attempt)
             if reflexion:
                 self.reflexions.append(reflexion)
+                self._invocation_reflexions.append(reflexion)
 
             # Update kernels using two-kernel tracking
             # This keeps best-runtime and best-SOL kernels separate to avoid metric mixing
@@ -706,6 +718,10 @@ class OptimizationOrchestrator:
             any_verified,
             best_runtime_ptx_hash=best_runtime_ptx_hash,
         )
+
+    def _record_attempt(self, attempt: OptimizationAttempt) -> None:
+        self.attempt_history.append(attempt)
+        self._invocation_attempts.append(attempt)
 
     def _benchmark_baseline(
         self,
@@ -1312,12 +1328,12 @@ class OptimizationOrchestrator:
         # When full-trajectory collection is enabled, export every attempt and
         # reflexion so success, regression and failure evidence is preserved.
         if self.collect_full_trajectory:
-            perf_metrics["attempts"] = [asdict(a) for a in self.attempt_history]
-            perf_metrics["reflexions"] = [asdict(r) for r in self.reflexions]
-        if self.attempt_history:
-            perf_metrics["last_attempt"] = asdict(self.attempt_history[-1])
-        if self.reflexions:
-            perf_metrics["last_reflexion"] = asdict(self.reflexions[-1])
+            perf_metrics["attempts"] = [asdict(a) for a in self._invocation_attempts]
+            perf_metrics["reflexions"] = [asdict(r) for r in self._invocation_reflexions]
+        if self._invocation_attempts:
+            perf_metrics["last_attempt"] = asdict(self._invocation_attempts[-1])
+        if self._invocation_reflexions:
+            perf_metrics["last_reflexion"] = asdict(self._invocation_reflexions[-1])
         if self.memory_bridge is not None:
             try:
                 perf_metrics["memory"] = self.memory_bridge.summary()

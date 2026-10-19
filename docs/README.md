@@ -393,7 +393,7 @@ bash scripts/run_l1_2x2_pilot.sh --dry-run
 bash scripts/run_l1_2x2_pilot.sh
 ```
 
-This fixes the v6 fair protocol, one repeat, three optimization rounds, and four
+This fixes the v7 fair protocol, one repeat, three optimization rounds, and four
 separate GPUs, for 16 tasks x 4 arms = 64 executions. It creates fresh memory
 and a new per-batch response cache. The fixed IDs are:
 
@@ -453,6 +453,14 @@ Fair clients use five SDK retries (six total transport attempts), never retries
 based on response quality. Both direct and proxied long-request probes succeeded
 in the v5 audit, so the intermittent connection failure is not attributed solely
 to the proxy. Full failed-worker error chains/tracebacks are retained per round.
+Protocol v7 records empty/incomplete optimization generations as failed attempts
+before the next round, so feedback changes subsequent prompts instead of replaying
+the same empty response. Replayed empty responses remain failed samples, never
+silently replaced by extra sampling. Workers export only newly observed attempts
+and reflexions; inherited history stays available as prompt context and is not
+counted again as cross-task evidence. Memory preserves manager-global rounds,
+worker IDs and local-round provenance, and nonfinite timings carry no measurement
+credit. A completed no-gain search remains distinct from an infrastructure failure.
 Use fresh stores/cache; do not pool results across protocol versions.
 
 After completion or an early stop, generate an offline summary with:

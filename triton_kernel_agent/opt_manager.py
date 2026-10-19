@@ -528,6 +528,7 @@ class OptimizationManager:
                 "round": round_num, "workers_returned": len(results),
                 "workers_succeeded": sum(bool(r.get("success")) for r in results),
                 "errors": [r.get("error") for r in results if r.get("error")],
+                "candidate_errors": [r.get("attempt_error") for r in results if r.get("attempt_error")],
             })
 
             # 3. Update strategy with results
@@ -717,7 +718,7 @@ class OptimizationManager:
         # Preserve errors even for M- arms; debug logging previously dropped
         # the underlying transport exception chain returned by the child.
         failures = [{key: r.get(key) for key in
-                     ('worker_id', 'error', 'error_type', 'error_chain',
+                     ('worker_id', 'error', 'attempt_error', 'attempt_failure_stage', 'error_type', 'error_chain',
                       'infrastructure_error', 'traceback')}
                     for r in results if not r.get('success')]
         if failures:

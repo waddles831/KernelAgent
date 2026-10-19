@@ -13,6 +13,7 @@ performance measurement and are labeled as internal-test-only evidence.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -164,6 +165,7 @@ def attempt_records_from_optimization_evidence(
                 if (
                     isinstance(before, (int, float))
                     and isinstance(after, (int, float))
+                    and math.isfinite(before) and math.isfinite(after)
                     and before > 0
                     and after > 0
                 ):
@@ -236,8 +238,8 @@ def attempt_records_from_optimization_evidence(
                     parent_id=parent_id,
                     candidate_id=candidate_id,
                     candidate_sha256=candidate_sha,
-                    round_num=attempt.get("round_num"),
-                    worker_id=attempt.get("worker_id", worker_id),
+                    round_num=payload.get("round_num", attempt.get("round_num")),
+                    worker_id=worker_id if worker_id is not None else attempt.get("worker_id"),
                     task_features=task_features,
                     compatibility=compatibility,
                     bottleneck_category=attempt.get("bottleneck_category") or "unknown",
@@ -264,6 +266,8 @@ def attempt_records_from_optimization_evidence(
                     memory_version_used=memory_version,
                     provenance={
                         "worker_success": success,
+                        "worker_local_round_num": attempt.get("round_num"),
+                        "failure_stage": attempt.get("failure_stage"),
                         "candidate_code_available": candidate_code_available,
                         "candidate_code_note": (
                             "worker returns only the best kernel; failed or "
