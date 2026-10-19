@@ -32,7 +32,7 @@ from triton_kernel_agent.worker_util import format_test_code_for_llm
 from utils.providers import get_model_provider
 
 from .prompt_manager import PromptManager
-from .worker_util import _run_test_multiprocess
+from .worker_util import _run_test_multiprocess, test_subprocess_command
 
 
 DISALLOWED_TORCH_PATTERNS = [
@@ -345,7 +345,7 @@ class VerificationWorker:
                 if not test_file.exists():
                     continue
                 result = subprocess.run(
-                    [sys.executable, str(test_file)],
+                    test_subprocess_command(test_file),
                     cwd=str(self.workdir),
                     capture_output=True,
                     text=True,

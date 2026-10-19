@@ -51,7 +51,7 @@ otherwise end up in logs/artifacts). The tracked example
 edited; use a temporary config or CLI overrides instead.
 
 Note: DeepSeek thinking consumes the same output-token budget as answer content.
-The v9 fair launcher retains `llm_policy=phase-v1`: code generation/optimization use
+The v10 fair launcher retains `llm_policy=phase-v1`: code generation/optimization use
 64K tokens and low effort, while analysis/reflexion disable thinking. The API's
 393216-token maximum is separate from these experimental budgets. See
 [phase calibration](deepseek_phase_calibration.md) for deadlines and verification.
@@ -402,7 +402,7 @@ bash scripts/run_l1_2x2_pilot.sh --dry-run
 bash scripts/run_l1_2x2_pilot.sh
 ```
 
-This fixes the v9 fair protocol, one repeat, three optimization rounds, and four
+This fixes the v10 fair protocol, one repeat, three optimization rounds, and four
 separate GPUs, for 16 tasks x 4 arms = 64 executions. It creates fresh memory
 and a new per-batch response cache. The fixed IDs are:
 
@@ -458,11 +458,17 @@ server, `/root/.bashrc` includes `api.deepseek.com`, `deepseek.com` and
 `.deepseek.com` in both `NO_PROXY` and `no_proxy`, preserving other proxy rules.
 Source the file in an existing interactive terminal to activate the change.
 `plan.json` records the API hostname and whether its environment proxy is bypassed.
-Legacy clients use five SDK retries. The v9 DeepSeek phase policy allows one
+Legacy clients use five SDK retries. The v10 DeepSeek phase policy allows one
 transport retry within the same total request deadline; it never retries based
 on response quality. Both direct and proxied long-request probes succeeded
 in the v5 audit, so the intermittent connection failure is not attributed solely
 to the proxy. Full failed-worker error chains/tracebacks are retained per round.
+Protocol v10 applies the FP32/IEEE policy inside fresh verification test
+interpreters, including generated subgraph tests. The v9 diagnostic exposed a
+TF32 reference mismatch in this path; see the
+[precision repair report](diagnostic_v9_precision_repair.md). A fresh four-arm
+batch is required after this fix.
+
 Protocol v9 also selects the complete `kernel_function` code block when an LLM
 response places an analysis snippet before the full implementation. This applies
 to seed generation, optimization, and refinement even with only one test file.

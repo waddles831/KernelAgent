@@ -17,6 +17,7 @@
 import multiprocessing as mp
 import os
 import re
+import sys
 from logging import Logger
 from pathlib import Path
 
@@ -131,6 +132,25 @@ def _save_debug_file(
 # ------------------------
 
 
+def test_subprocess_command(test_file: Path) -> list[str]:
+    """Apply the fair precision policy inside the fresh test interpreter."""
+    from kernelbench_runner.fairness import enabled
+
+    if not enabled():
+        return [sys.executable, str(test_file)]
+    root = str(Path(__file__).resolve().parents[1])
+    bootstrap = (
+        'import sys,runpy; '
+        'from pathlib import Path; '
+        'sys.path.insert(0,sys.argv[2]); '
+        'from kernelbench_runner.fairness import enforce_runtime; '
+        'enforce_runtime(); '
+        'sys.path.insert(0,str(Path(sys.argv[1]).resolve().parent)); '
+        'runpy.run_path(sys.argv[1],run_name="__main__")'
+    )
+    return [sys.executable, '-c', bootstrap, str(test_file.resolve()), root]
+
+
 def _run_test_process(test_file: Path, workdir: Path, result_queue: mp.Queue) -> None:
     """
     Helper function to run test in a separate process.
@@ -160,6 +180,9 @@ def _run_test_process(test_file: Path, workdir: Path, result_queue: mp.Queue) ->
         os.chdir(str(workdir))
         if str(workdir) not in sys.path:
             sys.path.insert(0, str(workdir))
+
+        from kernelbench_runner.fairness import enforce_runtime
+        enforce_runtime()
 
         with open(test_file) as f:
             code = f.read()

@@ -16,5 +16,5 @@ else
   export GPU_IDS="${GPU_IDS:-0,1,2,3}"
 fi
 export GPU_WAIT_SECONDS="${GPU_WAIT_SECONDS:-86400}"
-export BATCH_NAME="${BATCH_NAME:-l1_2x2_pilot_v9_$(date -u +%Y%m%dT%H%M%SZ)_$$}"
+export BATCH_NAME="${BATCH_NAME:-l1_2x2_pilot_v10_$(date -u +%Y%m%dT%H%M%SZ)_$$}"
 exec bash "$ROOT/scripts/run_l1_2x2_continual.sh" "$@"
