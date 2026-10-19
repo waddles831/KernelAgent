@@ -386,6 +386,14 @@ over the full trajectory, rather than transfer from a fixed source snapshot.
 
 ### Controlled candidate replay and FP32 precision (opt-in)
 
+The completed v7 pilot and its fixes are documented in
+[the diagnostic report](diagnostic_v7_report.md). All four arms finished 16 tasks;
+on the same 15 passing tasks their geometric-mean speedups were 1.028x, 1.170x,
+1.530x, and 1.563x (M−O−, M+O−, M−O+, M+O+). Keep the failed attention task in
+success-rate reporting. This single-repeat pilot does not establish a stable
+memory benefit; review empty reasoning-only replies and request latency before
+scaling up. No full run was started.
+
 For a diagnostic run before committing to full L1, use:
 
 ```bash
