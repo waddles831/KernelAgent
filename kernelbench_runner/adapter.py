@@ -70,3 +70,29 @@ class ModelNew(_kb_torch.nn.Module):
         return kernel_function(*inputs, *state[:additional_count])
 '''
     return kernel_source.rstrip() + wrapper
+
+
+def bind_kernel_to_model(kernel_function, model):
+    """Bind the same required positional model state used by ModelNew.
+
+    Constructor scalars configure Model; they are never appended to runtime
+    arguments. Optional kernel parameters retain their declared defaults.
+    """
+    import inspect
+    signature = inspect.signature(kernel_function)
+    required_count = sum(
+        p.default is inspect.Parameter.empty
+        for p in signature.parameters.values()
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                      inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    )
+    state = list(model.parameters()) + list(model.buffers())
+
+    def bound(*inputs):
+        import torch
+        additional_count = max(0, required_count - len(inputs))
+        if additional_count > len(state):
+            raise TypeError("kernel_function requires more positional inputs than the task inputs and initialized model state provide")
+        with torch.inference_mode():
+            return kernel_function(*inputs, *state[:additional_count])
+    return bound

@@ -185,7 +185,8 @@ def main() -> int:
             args.kernel_output.write_text(result.kernel_code, encoding="utf-8")
             metadata["kernel_output"] = str(args.kernel_output.resolve())
         else:
-            metadata["error"] = "KernelAgent returned no kernel source"
+            metadata["error"] = details.get("error") or "KernelAgent returned no kernel source"
+            metadata["infrastructure_error"] = bool(details.get("infrastructure_error"))
     except BaseException as exc:
         metadata = {
             "success": False,

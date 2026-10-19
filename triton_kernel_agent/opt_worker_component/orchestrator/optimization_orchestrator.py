@@ -968,6 +968,9 @@ class OptimizationOrchestrator:
 
         except Exception as e:
             self.logger.error(f"[{round_num}] LLM call failed: {e}")
+            from kernelbench_runner.fairness import enabled
+            if enabled():
+                raise
             return None
 
     def _verify_and_refine(

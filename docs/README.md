@@ -393,7 +393,7 @@ bash scripts/run_l1_2x2_pilot.sh --dry-run
 bash scripts/run_l1_2x2_pilot.sh
 ```
 
-This fixes the v4 fair protocol, one repeat, three optimization rounds, and four
+This fixes the v5 fair protocol, one repeat, three optimization rounds, and four
 separate GPUs, for 16 tasks x 4 arms = 64 executions. It creates fresh memory
 and a new per-batch response cache. The fixed IDs are:
 
@@ -435,6 +435,15 @@ samples each and reports the median latency of each side. All six raw samples
 are retained in `benchmark_sampling`; this reduces sensitivity to a single
 transient baseline slowdown without choosing the fastest result. It does not
 replace independent experiment repeats or GPU rotation for a full study.
+Protocol v5 binds optimizer timing and NCU invocation to the project contract:
+only required positional model state is forwarded, never constructor scalars
+or parameters guessed by name. The timing execution probe releases its output
+before measurements, and NCU warmups do not retain previous outputs. This fixes
+task 49 signature mismatches and task 63's retained 8-GiB output OOM.
+Fair provider clients honor `llm_timeout_s` with a 30-second connection window
+and the SDK's existing bounded retries. Provider failures retain their cause,
+stop without route/mock fallback, and are recorded as infrastructure errors;
+ordinary incorrect candidates still follow the fixed search budget.
 Use fresh stores/cache; do not pool results across protocol versions.
 
 After completion or an early stop, generate an offline summary with:

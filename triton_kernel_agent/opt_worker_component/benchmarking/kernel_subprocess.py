@@ -171,6 +171,9 @@ def _benchmark(
         return ms
     except Exception as exc:
         print(f"❌ {name}: Benchmark failed: {exc}")
+        from kernelbench_runner.fairness import enabled
+        if enabled():
+            raise
         return float("inf")
 
 
@@ -288,6 +291,14 @@ def _prepare_kernel(
         is always [] (model params are baked into the wrapper).
     """
     kernel_function = load_kernel_function(kernel_file)
+    from kernelbench_runner.fairness import enabled
+    if enabled():
+        from kernelbench_runner.adapter import bind_kernel_to_model
+        model = baseline_model
+        if model is None:
+            model = Model(*init_inputs).to(device=device, dtype=torch.float32).eval()
+        return bind_kernel_to_model(kernel_function, model), []
+
 
     # Check if kernel expects model-derived parameters:
     # - 'weight' / 'w' for Conv, Linear, Norm layers
@@ -520,10 +531,22 @@ def main():
             _save_results(results, args.json)
         sys.exit(1)
 
+    # The execution probe can return an 8-GiB tensor. It must not remain
+    # resident while do_bench allocates another output (or replays the kernel).
+    del out
+    if enabled() and device.type == "cuda":
+        torch.cuda.empty_cache()
+
     # Benchmark kernel
-    kernel_time = _benchmark(
-        kernel_fn, inputs, kernel_init_args, kernel_name, args.warmup, args.repeat
-    )
+    try:
+        kernel_time = _benchmark(
+            kernel_fn, inputs, kernel_init_args, kernel_name, args.warmup, args.repeat
+        )
+    except Exception as exc:
+        results["kernels"][kernel_name] = {"time_ms": float("inf"), "error": str(exc)}
+        if args.json:
+            _save_results(results, args.json)
+        raise
     results["kernels"][kernel_name] = {"time_ms": kernel_time, "path": str(args.kernel)}
 
     # Calculate speedup

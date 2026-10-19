@@ -465,7 +465,10 @@ class VerificationWorker:
                 if "Malformed LLM kernel response" in str(e):
                     raise
                 self.logger.error(f"Error refining kernel with LLM API: {e}")
-                # Fall back to mock refinement
+                from kernelbench_runner.fairness import enabled
+                if enabled():
+                    raise
+                # Fall back to mock refinement in legacy mode only.
 
         # Mock refinement (fallback)
         self.logger.info("Refining kernel (mock implementation)")

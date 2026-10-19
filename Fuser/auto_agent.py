@@ -321,6 +321,17 @@ class RouteResult:
     kernel_code: str | None = None
 
 
+def _provider_infrastructure_error(exc):
+    from utils.providers.errors import is_infrastructure_error
+    return is_infrastructure_error(exc)
+
+
+def _allow_route_fallback(result, allow):
+    import os
+    return allow and not (os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1'
+                          and (result.details or {}).get('infrastructure_error'))
+
+
 @config_injectable
 class AutoKernelRouter:
     def __init__(
@@ -420,6 +431,7 @@ class AutoKernelRouter:
                         "stage": "kernelagent",
                         "error": str(exc),
                         "exception": exc.__class__.__name__,
+                        "infrastructure_error": _provider_infrastructure_error(exc),
                     },
                 )
         finally:
@@ -481,6 +493,7 @@ class AutoKernelRouter:
                     "stage": "fuser_pipeline",
                     "error": str(exc),
                     "exception": exc.__class__.__name__,
+                    "infrastructure_error": _provider_infrastructure_error(exc),
                 },
             )
 
@@ -623,26 +636,26 @@ class AutoKernelRouter:
         # Execute per strategy with symmetric fallback governed by allow_fallback
         if strategy == "kernelagent":
             ka_res = self._solve_with_kernelagent(code, test_code=test_code)
-            if ka_res.success or not self.allow_fallback:
+            if ka_res.success or not _allow_route_fallback(ka_res, self.allow_fallback):
                 return ka_res
             return self._solve_with_fuser(problem_path)
         elif strategy == "fuser":
             fuser_res = self._gate_fuser_with_contract(
                 self._solve_with_fuser(problem_path), test_code
             )
-            if fuser_res.success or not self.allow_fallback:
+            if fuser_res.success or not _allow_route_fallback(fuser_res, self.allow_fallback):
                 return fuser_res
             return self._solve_with_kernelagent(code, test_code=test_code)
         elif strategy == "kernel_then_fuser":
             ka_res = self._solve_with_kernelagent(code, test_code=test_code)
-            if ka_res.success or not self.allow_fallback:
+            if ka_res.success or not _allow_route_fallback(ka_res, self.allow_fallback):
                 return ka_res
             return self._solve_with_fuser(problem_path)
         else:  # fuser_then_kernel
             fuser_res = self._gate_fuser_with_contract(
                 self._solve_with_fuser(problem_path), test_code
             )
-            if fuser_res.success or not self.allow_fallback:
+            if fuser_res.success or not _allow_route_fallback(fuser_res, self.allow_fallback):
                 return fuser_res
             return self._solve_with_kernelagent(code, test_code=test_code)
 
@@ -899,6 +912,7 @@ def main(argv: list[str] | None = None) -> int:
                         "stage": "autorouter",
                         "error": str(exc),
                         "exception": exc.__class__.__name__,
+                        "infrastructure_error": _provider_infrastructure_error(exc),
                     },
                 }
             ),

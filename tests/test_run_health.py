@@ -53,3 +53,9 @@ def test_unchanged_but_successful_optimization_is_valid():
     settings = config()
     settings['optimize'] = True
     assert audit([record], settings) is None
+
+
+def test_wrapped_provider_failure_stops_before_three_tasks():
+    record = dict(task_id=1, evaluation_status='generation_failed', error='no kernel',
+                  metadata={'kernelagent': {'infrastructure_error': True, 'error': 'request timed out'}})
+    assert 'Infrastructure failure' in audit([record], config())

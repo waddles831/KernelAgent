@@ -53,10 +53,15 @@ class OpenAICompatibleProvider(BaseProvider):
 
             # Initialize client (proxy configured via environment variables)
             base_url = self.base_url or os.getenv("OPENAI_BASE_URL")
+            client_options = {}
+            if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+                import httpx
+                client_options['timeout'] = httpx.Timeout(
+                    float(os.environ.get('KERNELAGENT_LLM_TIMEOUT_S', '1200')), connect=30.0)
             if base_url:
-                self.client = OpenAI(api_key=api_key, base_url=base_url)
+                self.client = OpenAI(api_key=api_key, base_url=base_url, **client_options)
             else:
-                self.client = OpenAI(api_key=api_key)
+                self.client = OpenAI(api_key=api_key, **client_options)
 
     def get_response(
         self, model_name: str, messages: list[dict[str, str]], **kwargs

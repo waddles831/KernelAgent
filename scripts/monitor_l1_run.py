@@ -49,6 +49,9 @@ def audit(records: list[dict], config: dict) -> str | None:
     )
     for record in records:
         metadata = record.get('metadata') or {}
+        generation = metadata.get('kernelagent') or {}
+        if generation.get('infrastructure_error'):
+            return f'Infrastructure failure on task {record["task_id"]}: {generation.get("error")}'
         memory = metadata.get('memory') or {}
         if memory.get('error'):
             return f'Memory ingestion failed on task {record["task_id"]}: {memory["error"]}'

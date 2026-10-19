@@ -91,6 +91,12 @@ for inp in inputs:
     else:
         cuda_inputs.append(inp)
 
+_fair_bound_kernel = None
+if _fair_precision:
+    from kernelbench_runner.adapter import bind_kernel_to_model
+    _fair_model = Model(*init_inputs).to(device='cuda', dtype=torch.float32).eval()
+    _fair_bound_kernel = bind_kernel_to_model(kernel_function, _fair_model)
+
 {% if model_extraction %}
 # Check if this is a conv-like kernel that needs a Model to extract weights
 needs_model = False
@@ -145,7 +151,7 @@ _POOL_TYPES = (
 model_params = {}
 _all_weights = []  # ordered list of all conv/linear weights for *args kernels
 
-if needs_model and has_model and init_inputs:
+if needs_model and has_model and init_inputs and not _fair_precision:
     try:
         model = Model(*init_inputs) if init_inputs else Model()
     except TypeError:
@@ -203,6 +209,8 @@ if needs_model and has_model and init_inputs:
 
 def run_kernel():
     """Helper to run the kernel with appropriate arguments."""
+    if _fair_bound_kernel is not None:
+        return _fair_bound_kernel(*cuda_inputs)
     {% if model_extraction %}
     if needs_model and model_params:
         if has_var_positional and _all_weights:
@@ -242,20 +250,22 @@ def run_kernel():
 # This ensures NCU only profiles the optimized kernel, not autotuning overhead
 WARMUP_ITERATIONS = 3
 for _ in range(WARMUP_ITERATIONS):
-    _ = run_kernel()
+    run_kernel()
 torch.cuda.synchronize()
 
 # Main execution: This is what NCU will profile (after skipping warmup launches)
 {% else %}
 def run_kernel():
     """Helper to run the kernel with appropriate arguments."""
+    if _fair_bound_kernel is not None:
+        return _fair_bound_kernel(*cuda_inputs)
     return kernel_function(*cuda_inputs, *init_inputs)
 
 
 # Warmup phase: Complete autotuning and JIT compilation BEFORE NCU profiling
 WARMUP_ITERATIONS = 3
 for _ in range(WARMUP_ITERATIONS):
-    _ = run_kernel()
+    run_kernel()
 torch.cuda.synchronize()
 
 # Main execution: This is what NCU will profile (after skipping warmup launches)

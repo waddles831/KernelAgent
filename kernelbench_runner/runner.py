@@ -132,7 +132,7 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
     env["CUDA_VISIBLE_DEVICES"] = str(config.gpu_id)
     # Explicit config gates keep running legacy batches on their old protocol.
     for key in ('KERNELAGENT_FAIR_COMPARISON', 'KERNELAGENT_RESPONSE_CACHE_DIR',
-                'KERNELAGENT_RESPONSE_CACHE_EVENTS', 'KERNELAGENT_TEST_TIMEOUT_S'):
+                'KERNELAGENT_RESPONSE_CACHE_EVENTS', 'KERNELAGENT_TEST_TIMEOUT_S', 'KERNELAGENT_LLM_TIMEOUT_S'):
         env.pop(key, None)
     if config.fair_comparison:
         env['KERNELAGENT_FAIR_COMPARISON'] = '1'
@@ -141,6 +141,7 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
             config.resolved_output_root() / config.experiment_name / 'llm_response_cache_events.jsonl')
         env['TRITON_F32_DEFAULT'] = 'ieee'
         env['KERNELAGENT_TEST_TIMEOUT_S'] = str(config.agent_test_timeout_s)
+        env['KERNELAGENT_LLM_TIMEOUT_S'] = str(config.llm_timeout_s)
     # Reduce allocator fragmentation on memory-heavy L1 tasks (e.g. the
     # 4096x393216 elementwise problems).  Applied to generation, optimization
     # and evaluation children uniformly so both A/B arms see the same setting.
@@ -953,6 +954,9 @@ def run_experiment(
             f"[{task_id}] {task_name}: {status}"
             + (f" ({speedup:.3f}x)" if speedup is not None else "")
         )
+
+        if config.fair_comparison and agent_metadata.get('infrastructure_error'):
+            raise RuntimeError(f"LLM infrastructure failure on task {task_id}: {agent_metadata.get('error')}")
 
         # Persist evidence before stopping; do not start another task during the
         # monitor's 60-second interval after a broken optimization treatment.
