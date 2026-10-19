@@ -387,6 +387,14 @@ over the full trajectory, rather than transfer from a fixed source snapshot.
 
 ### Controlled candidate replay and FP32 precision (opt-in)
 
+The completed V10 pilot is documented in [the V10 diagnostic report](diagnostic_v10_report.md).
+All four arms passed 16/16 tasks. Their geometric-mean speedups were 1.047x,
+1.074x, 1.356x, and 1.485x (O−/M−, O−/M+, O+/M−, O+/M+). All 383 actual
+API requests completed without errors or empty replies. This batch ran serially
+on GPU 3 (`PILOT_SERIAL_GPU=3`), with fresh continual memory in each M+ arm.
+A single repeat does not establish stable memory gains; attention remains below
+the compiled reference. No full run was started.
+
 The completed v7 pilot and its fixes are documented in
 [the diagnostic report](diagnostic_v7_report.md). All four arms finished 16 tasks;
 on the same 15 passing tasks their geometric-mean speedups were 1.028x, 1.170x,
