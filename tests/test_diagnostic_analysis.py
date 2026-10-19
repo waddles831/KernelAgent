@@ -30,3 +30,17 @@ def test_unchanged_kernel_is_not_optimization_gain_even_if_final_speedup_high():
     assert report['tasks'][0]['optimization_rounds'] == 3
     assert report['tasks'][0]['final_speedup_vs_compile'] == 2.0
     assert report['tasks'][0]['optimizer_speedup_vs_initial'] == 1.1
+
+
+def test_memory_provenance_rejects_current_and_future_tasks(tmp_path):
+    import json
+    from scripts.analyze_l1_diagnostic import audit_memory_provenance
+    records = [{'record_id': 'old', 'task_id': 1}, {'record_id': 'current', 'task_id': 5},
+               {'record_id': 'future', 'task_id': 40}]
+    (tmp_path/'attempts.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in records))
+    (tmp_path/'retrieval_log.jsonl').write_text(json.dumps({'task_id': 5, 'retrieved': [
+        {'kind': 'attempt', 'evidence_ids': ['old', 'current', 'future', 'missing']} ]})+'\n')
+    report = audit_memory_provenance(tmp_path, [1, 5, 40])
+    assert report['references_checked'] == 4
+    assert [r['source_task_id'] for r in report['same_or_future_task_references']] == [5, 40]
+    assert [r['source_id'] for r in report['unresolved_references']] == ['missing']

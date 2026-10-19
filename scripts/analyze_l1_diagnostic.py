@@ -59,6 +59,32 @@ def summarize_arm(records, optimize):
             'valid_speedups': {r['task_id']: r['speedup'] for r in valid}}
 
 
+def audit_memory_provenance(store, task_order):
+    """Resolve immutable evidence IDs and check task order, not timing claims."""
+    store = Path(store)
+    evidence = {r['record_id']: r.get('task_id')
+                for name in ('attempts.jsonl', 'task_results.jsonl')
+                for r in read_records(store / name)}
+    positions = {task: i for i, task in enumerate(task_order)}
+    violations, unresolved = [], []
+    retrievals = read_records(store / 'retrieval_log.jsonl')
+    references = 0
+    for retrieval in retrievals:
+        target = retrieval.get('task_id')
+        for item in retrieval.get('retrieved') or []:
+            ids = item.get('evidence_ids') or ([item.get('source_id')] if item.get('kind') != 'summary' else [])
+            for source in ids:
+                references += 1
+                source_task = evidence.get(source)
+                detail = {'query_task_id': target, 'source_id': source, 'source_task_id': source_task}
+                if source_task not in positions or target not in positions:
+                    unresolved.append(detail)
+                elif positions[source_task] >= positions[target]:
+                    violations.append(detail)
+    return {'retrieval_records': len(retrievals), 'references_checked': references,
+            'same_or_future_task_references': violations, 'unresolved_references': unresolved}
+
+
 def analyze(batch):
     batch = Path(batch).resolve()
     plan = json.loads((batch / 'plan.json').read_text())
@@ -90,6 +116,15 @@ def analyze(batch):
                       for r in read_records(p)]
         arm['generation_retrievals'] = len(retrievals)
         arm['generation_retrievals_with_items'] = sum(bool(r.get('retrieved')) for r in retrievals)
+        if entry['memory_mode'] == 'continual':
+            config_path = entry.get('config')
+            config = json.loads(Path(config_path).read_text()) if config_path else {}
+            store = Path(config.get('memory_dir') or batch / 'memory' / name)
+            arm['memory_provenance'] = audit_memory_provenance(store, plan['task_ids'])
+            if arm['memory_provenance']['same_or_future_task_references']:
+                report['issues'].append(f'{name}: memory contains same/future-task evidence')
+            if arm['memory_provenance']['unresolved_references']:
+                report['issues'].append(f'{name}: memory evidence references could not be resolved')
         events = read_records(run / 'llm_response_cache_events.jsonl')
         arm['cache_hits'] = sum(bool(e.get('cache_hit')) for e in events)
         arm['logical_api_calls'] = sum(e.get('actual_api_calls', 0) for e in events)
@@ -134,6 +169,12 @@ def main():
             internal_text = f'{internal:.3f}x' if positive(internal) else 'unavailable'
             lines.append(f'| {name} | {task["task_id"]} | {task["status"]} | {final_text} | {task["optimization_stage"]} | {task["optimization_rounds"]} | {task["kernel_changed"]} | {internal_text} |')
     lines += ['', 'Internal optimizer gain is measured against its starting kernel; final speedup uses torch.compile. An unchanged program is not evidence of an optimization improvement.', '']
+    for name, arm in report['arms'].items():
+        provenance = arm.get('memory_provenance')
+        if provenance:
+            lines.append(f"Memory provenance for {name}: {provenance['references_checked']} evidence references checked; "
+                         f"{len(provenance['same_or_future_task_references'])} same/future-task references; "
+                         f"{len(provenance['unresolved_references'])} unresolved references.")
     lines += ['', f'Comparable task IDs: {report["comparable_task_ids"]}.', '',
               'O+ records without a successful optimization stage are excluded from performance comparison even if the fallback kernel passed.', '',
               '## Issues', '']
