@@ -415,6 +415,20 @@ elapsed time includes API waits and CPU work; it is not active kernel time.
 One repeat and fixed task order support descriptive comparisons, not causal
 learning claims or statistical significance.
 
+Full V10 found a benchmark allocation issue on original-shape tasks 38, 39 and
+87: all five correctness trials pass, but Triton's 256 MiB flush buffer can
+split a freed 8 GiB output allocation after warmup, leaving an unusable 7.75 GiB
+remainder. Isolated baseline replays reproduce OOM with the original order and
+pass when the same flush buffer is allocated before warmup. See
+[the allocator investigation](full_v10_allocator_investigation.md).
+`kernelbench_runner.evaluate_one --benchmark-cache-policy preallocate` is an
+explicit supplemental measurement option that keeps the normal Triton buffer
+alive across the alternating timing pairs. Its default is `legacy`, preserving
+the current full batch. Use a separate supplemental batch and saved original
+candidates; retain original results and do not reroll failed candidates. A
+supplement on a saved M+ trajectory does not establish what its later memory
+would have contained under corrected measurements.
+
 ### Controlled candidate replay and FP32 precision (opt-in)
 
 The completed V10 pilot is documented in [the V10 diagnostic report](diagnostic_v10_report.md).

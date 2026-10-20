@@ -244,6 +244,10 @@ def main() -> int:
     parser.add_argument("--gpu-lock-id", required=True)
     parser.add_argument("--gpu-arch", action="append", required=True)
     parser.add_argument(
+        "--benchmark-cache-policy", choices=["legacy", "preallocate"], default="legacy",
+        help="Explicit supplemental measurement policy; legacy preserves frozen runs",
+    )
+    parser.add_argument(
         "--allow-tf32",
         type=int,
         choices=[0, 1],
@@ -462,11 +466,14 @@ def main() -> int:
             with _gpu_benchmark_lock(args.gpu_lock_id) as lock_path:
                 payload["metadata"]["benchmark_lock"] = lock_path
                 from .fairness import enabled
-                baseline_ms, candidate_ms, sampling = _measure_pair(
-                    run_reference, run_candidate, triton.testing.do_bench,
-                    warmup=args.warmup_ms, rep=args.rep_ms,
-                    repeats=3 if enabled() else 1,
-                )
+                from .benchmark_memory import benchmark_cache_scope
+                payload["metadata"]["benchmark_cache_policy"] = args.benchmark_cache_policy
+                with benchmark_cache_scope(args.benchmark_cache_policy):
+                    baseline_ms, candidate_ms, sampling = _measure_pair(
+                        run_reference, run_candidate, triton.testing.do_bench,
+                        warmup=args.warmup_ms, rep=args.rep_ms,
+                        repeats=3 if enabled() else 1,
+                    )
                 payload["baseline_latency_ms"] = baseline_ms
                 payload["metadata"]["benchmark_sampling"] = sampling
             candidate_ms = float(candidate_ms)
