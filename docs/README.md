@@ -399,6 +399,22 @@ cost where recorded. Examine performance by task position as experience grows;
 task-ID order can affect the result. This protocol measures online learning
 over the full trajectory, rather than transfer from a fixed source snapshot.
 
+For a full batch with its predefined `task_type_manifest.json`, run the offline
+analysis (it can also produce explicitly partial reports during execution):
+
+```bash
+python -m scripts.analyze_l1_full --batch runs/<BATCH_NAME>
+```
+
+`full_analysis.json` and `full_analysis.md` retain all task statuses, report the
+four-arm common valid performance population, and compare M+/M- separately at
+each optimization setting. They include fixed 20-position bins, predefined
+operator groups, retrieval provenance, phase token usage and replay counts.
+Actual API costs exclude inherited usage from response replay. Assigned GPU
+elapsed time includes API waits and CPU work; it is not active kernel time.
+One repeat and fixed task order support descriptive comparisons, not causal
+learning claims or statistical significance.
+
 ### Controlled candidate replay and FP32 precision (opt-in)
 
 The completed V10 pilot is documented in [the V10 diagnostic report](diagnostic_v10_report.md).
