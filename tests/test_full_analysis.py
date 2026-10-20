@@ -46,7 +46,7 @@ def test_full_report_preserves_failures_and_uses_common_populations(tmp_path):
             entries.append(dict(name=name, config=str(config), optimize=optimize, memory_mode=memory, gpu_id=0))
             values = [2, .5, None] if memory == 'off' else [4, .25, 3]
             write_records(tmp_path / 'experiments' / name / 'task_results.jsonl', [
-                dict(task_id=t, evaluation_status='passed' if value else 'oom', speedup=value,
+                dict(task_id=t, evaluation_status='passed' if value else 'oom', speedup=value, correct=True,
                      agent_success=True, metadata={'optimization': {'success': True, 'optimized': True, 'total_rounds': 3}})
                 for t, value in zip(ids, values)
             ])
@@ -58,11 +58,24 @@ def test_full_report_preserves_failures_and_uses_common_populations(tmp_path):
     assert result['all_arms_complete']
     assert result['arms']['False_off']['statuses'] == {'passed': 2, 'oom': 1}
     assert result['arms']['False_off']['success_fraction_planned'] == pytest.approx(2/3)
+    assert result['arms']['False_off']['correctness_passed_count'] == 3
+    assert result['arms']['False_off']['oom_after_correctness_task_ids'] == [41]
     assert result['strata']['position']['1-20'] == ids
     pair = result['memory_comparisons']['O-']
     assert pair['four_arm_common_valid']['memory_speedup_ratio_geomean'] == pytest.approx(1)
     assert pair['operator']['norm']['pairwise_valid']['n'] == 0
     assert pair['operator']['norm']['minus_statuses'] == {'oom': 1}
+    (tmp_path/'False_continual_health.json').write_text(json.dumps({'runner_pid':123}))
+    boundary = tmp_path/'allocator_probe'/'boundary.json'
+    boundary.parent.mkdir()
+    boundary.write_text(json.dumps({'runner_pid':123,'events':[
+        {'event':'runner_dispatch_stopped_current_children_continue','utc':'2026-10-20T00:00:00+00:00'},
+        {'event':'existing_children_finished','utc':'2026-10-20T00:00:04+00:00'},
+        {'event':'runner_resumed','utc':'2026-10-20T00:00:10+00:00'}]}))
+    pauses = analyze_full(tmp_path)['arms']['False_continual']['cost']['diagnostic_pauses']
+    assert pauses[0]['dispatch_pause_s'] == 10
+    assert pauses[0]['observed_post_child_gap_s'] == 6
+    assert analyze_full(tmp_path)['arms']['False_off']['cost'].get('diagnostic_pauses',[]) == []
     manifest['tasks'].pop()
     (tmp_path / 'task_type_manifest.json').write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match='exactly once'):

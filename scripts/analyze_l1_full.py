@@ -77,10 +77,36 @@ def analyze_full(batch):
         run = batch / 'experiments' / name
         records = read_records(run / 'task_results.jsonl')
         arm['passed_count'] = arm['statuses'].get('passed', 0)
+        arm['correctness_passed_count'] = sum(r.get('correct') is True for r in records)
+        arm['correctness_unknown_count'] = sum('correct' not in r for r in records)
+        arm['oom_after_correctness_task_ids'] = [r['task_id'] for r in records
+            if r.get('correct') is True and r.get('evaluation_status') == 'oom']
         arm['success_fraction_planned'] = arm['passed_count'] / len(order)
         arm['success_fraction_recorded'] = arm['passed_count'] / len(records) if records else None
         arm['sum_task_elapsed_s'] = sum(r.get('elapsed_time_s', 0) or 0 for r in records)
         arm['cost'] = request_cost(run)
+        health_path = batch / f'{name}_health.json'
+        if health_path.exists():
+            runner_pid = json.loads(health_path.read_text()).get('runner_pid')
+            pauses = []
+            evidence = batch / 'allocator_probe'
+            for path in [evidence / 'boundary.json', *evidence.glob('supplement_boundary_*.json')]:
+                if not path.exists():
+                    continue
+                boundary = json.loads(path.read_text())
+                if boundary.get('runner_pid') != runner_pid:
+                    continue
+                events = boundary.get('events', [])
+                starts = [e for e in events if e['event'] == 'runner_dispatch_stopped_current_children_continue']
+                ends = [e for e in events if e['event'] == 'runner_resumed']
+                idle = [e for e in events if e['event'] == 'existing_children_finished']
+                if len(starts) == len(ends) == 1:
+                    end = datetime.fromisoformat(ends[0]['utc'])
+                    pauses.append({'evidence': str(path),
+                        'dispatch_pause_s': (end-datetime.fromisoformat(starts[0]['utc'])).total_seconds(),
+                        'observed_post_child_gap_s': (end-datetime.fromisoformat(idle[0]['utc'])).total_seconds() if len(idle)==1 else None})
+            arm['cost']['diagnostic_pauses'] = pauses
+            arm['cost']['diagnostic_pause_note'] = 'Reported wall durations include these pauses. Some paused time overlaps productive child work; do not subtract the entire dispatch pause. Timing samples and API token usage are separate.'
         starts = [e for e in scheduler_events if e.get('arm') == name and e.get('event') == 'arm_started']
         finishes = [e for e in scheduler_events if e.get('arm') == name and e.get('event') == 'arm_finished']
         if len(starts) == 1:
@@ -143,10 +169,10 @@ def markdown(report):
         return f'{value:.4f}x' if value is not None else 'unavailable'
     lines = ['# Full L1 2x2 analysis', '',
              f"Protocol: `{report['protocol']}`. Partial: {report['partial']}. Generated: {report['utc']}.", '',
-             '| Arm | Recorded | Passed | Statuses | Common-task geomean |',
-             '| --- | --- | --- | --- | --- |']
+             '| Arm | Recorded | Evaluation passed | Numerically correct | Statuses | Common-task geomean |',
+             '| --- | --- | --- | --- | --- | --- |']
     for name, arm in report['arms'].items():
-        lines.append(f"| {name} | {arm['recorded']}/{arm['expected']} | {arm['passed_count']} | {arm['statuses']} | {fmt(arm['geomean_comparable_speedup'])} |")
+        lines.append(f"| {name} | {arm['recorded']}/{arm['expected']} | {arm['passed_count']} | {arm['correctness_passed_count']} | {arm['statuses']} | {fmt(arm['geomean_comparable_speedup'])} |")
     lines += ['', f"Four-arm common valid task IDs: {report['comparable_task_ids']}.", '',
               '| Optimization | Population | Tasks | M+/M- geometric ratio |',
               '| --- | --- | --- | --- |']
@@ -165,6 +191,9 @@ def markdown(report):
     lines += ['', '## Costs and retrieval', '']
     for name, arm in report['arms'].items():
         lines.append(f"- {name}: {arm['cost']['actual_completed_requests']} actual completed API requests; {arm['cost']['replayed_responses']} replayed responses; summed task wall duration {arm['sum_task_elapsed_s']:.1f} s.")
+        pauses = arm['cost'].get('diagnostic_pauses') or []
+        if pauses:
+            lines.append(f"  Diagnostic dispatch pauses: {sum(p['dispatch_pause_s'] for p in pauses):.1f} s; some overlap productive child work. These are included in reported wall durations; see JSON for separate observed post-child gaps.")
         if 'memory_usage' in arm:
             memory = arm['memory_usage']
             lines.append(f"  Retrievals: {memory['nonempty_retrieval_queries']}/{memory['retrieval_queries']} nonempty; {memory['retrieved_items']} items. Store: {memory['stored_task_results']} task results, {memory['stored_attempts']} attempts.")
