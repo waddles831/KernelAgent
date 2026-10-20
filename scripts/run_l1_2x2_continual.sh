@@ -7,6 +7,7 @@ PY="${PY:-/data/root/venvs/kernelagent/bin/python3.10}"
 KERNELBENCH_PATH="${KERNELBENCH_PATH:-$REPO_ROOT/../KernelBench}"
 GPU_ID="${GPU_ID:-0}"
 GPU_IDS="${GPU_IDS:-}"
+GPU_POOL="${GPU_POOL:-}"
 GPU_WAIT_SECONDS="${GPU_WAIT_SECONDS:-600}"
 REPEATS="${REPEATS:-1}"
 OPTIMIZATION_ROUNDS="${OPTIMIZATION_ROUNDS:-3}"
@@ -41,6 +42,9 @@ O-M- run directory for REPEATS=1. Only the other three arms are then launched.
 Each repeat runs all four arms; every continual store starts empty.
 GPU_IDS=0,1,2,3 assigns one arm per GPU and runs the four arms concurrently.
 This mode requires REPEATS=1 and no BASELINE_RUN.
+GPU_POOL=3,0,1,2 assigns queued whole arms dynamically to available GPUs.
+It requires REPEATS=1, no GPU_IDS, and no BASELINE_RUN. One availability
+sample precedes NCU; only after NCU do four consecutive idle samples apply.
 GPU_WAIT_SECONDS sets the maximum idle wait per check (default 600 seconds).
 GPU sampling is every 60 seconds; launch requires four consecutive quiet
 samples (spanning 3 minutes), <=512MiB, zero utilization, no compute processes.
@@ -53,6 +57,15 @@ HELP
   esac
 done
 [[ "$GPU_ID" =~ ^[0-3]$ ]] || { echo 'GPU_ID must be 0, 1, 2 or 3' >&2; exit 2; }
+if [[ -n "$GPU_POOL" ]]; then
+  [[ "$GPU_POOL" =~ ^[0-3](,[0-3])*$ && -z "$GPU_IDS" && "$REPEATS" == 1 && -z "$BASELINE_RUN" ]] || {
+    echo 'GPU_POOL requires distinct IDs 0–3, REPEATS=1, no GPU_IDS and no BASELINE_RUN' >&2; exit 2;
+  }
+  IFS=, read -r -a POOL_GPUS <<<"$GPU_POOL"
+  [[ "$(printf '%s\n' "${POOL_GPUS[@]}" | sort -u | wc -l)" == "${#POOL_GPUS[@]}" ]] || {
+    echo 'GPU_POOL must be distinct' >&2; exit 2;
+  }
+fi
 if [[ -n "$GPU_IDS" ]]; then
   [[ "$GPU_IDS" =~ ^[0-3],[0-3],[0-3],[0-3]$ && "$REPEATS" == 1 && -z "$BASELINE_RUN" ]] || {
     echo 'GPU_IDS requires four distinct IDs (0–3), REPEATS=1, and no BASELINE_RUN' >&2; exit 2;
@@ -88,6 +101,7 @@ export LITELLM_LOCAL_MODEL_COST_MAP="${LITELLM_LOCAL_MODEL_COST_MAP:-True}"
 export PY KERNELBENCH_PATH GPU_ID REPEATS SEED MODEL API_BASE_URL API_KEY_ENV BATCH_NAME
 export OPTIMIZATION_ROUNDS BASELINE_RUN
 export GPU_IDS
+export GPU_POOL
 export GPU_WAIT_SECONDS
 export FAIR_COMPARISON
 export TASK_IDS
@@ -133,6 +147,9 @@ baseline = Path(os.environ['BASELINE_RUN']).resolve() if os.environ['BASELINE_RU
 baseline_config = json.loads((baseline / 'config.json').read_text()) if baseline else None
 gpu_ids = [int(g) for g in os.environ['GPU_IDS'].split(',')] if os.environ['GPU_IDS'] else None
 plan['execution'] = 'parallel-one-arm-per-gpu' if gpu_ids else 'serial'
+if os.environ['GPU_POOL']:
+    plan['execution'] = 'dynamic-whole-arm-on-idle-gpu'
+    plan['gpu_pool'] = [int(g) for g in os.environ['GPU_POOL'].split(',')]
 from urllib.parse import urlparse
 from urllib.request import proxy_bypass
 api_host = urlparse(os.environ['API_BASE_URL']).hostname or ''
@@ -253,6 +270,10 @@ y = x @ x
 torch.cuda.synchronize()
 print('Torch', torch.__version__, 'Triton', triton.__version__)
 PY
+if [[ -n "$GPU_POOL" ]]; then
+  "$PY" -u scripts/schedule_l1_available.py --batch "$BATCH_DIR" --gpu-pool "$GPU_POOL"
+  exit $?
+fi
 preflight_gpu() {
   # Avoid running the probe on an occupied card; the full quiet window is
   # checked immediately before launching the real arm, after the probe exits.

@@ -340,6 +340,13 @@ GPU_IDS=0,1,2,3 REPEATS=1 OPTIMIZATION_ROUNDS=3 \
   bash scripts/run_l1_2x2_continual.sh
 ```
 
+To assign queued whole arms when GPUs become available, use
+`GPU_POOL=3,0,1,2 bash scripts/run_l1_2x2_continual.sh` (leave `GPU_IDS` unset).
+Running arms stay on their assigned GPU. The scheduler checks immediate
+availability once before NCU, then requires four consecutive quiet samples
+60 seconds apart after NCU; it does not wait through two quiet windows.
+Assignments are recorded in `scheduler_events.jsonl` and resolved configs.
+
 GPU IDs are assigned in arm order: O- M-, O- M+, O+ M-, O+ M+.
 The four arms run concurrently, with 100 tasks processed sequentially inside
 each arm. This mode requires four distinct IDs, one repeat, and no reused
