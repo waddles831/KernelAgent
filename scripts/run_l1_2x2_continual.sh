@@ -8,11 +8,11 @@ KERNELBENCH_PATH="${KERNELBENCH_PATH:-$REPO_ROOT/../KernelBench}"
 GPU_ID="${GPU_ID:-0}"
 GPU_IDS="${GPU_IDS:-}"
 GPU_WAIT_SECONDS="${GPU_WAIT_SECONDS:-600}"
-REPEATS="${REPEATS:-3}"
+REPEATS="${REPEATS:-1}"
 OPTIMIZATION_ROUNDS="${OPTIMIZATION_ROUNDS:-3}"
 # Reuse an already running/completed O-M- arm when reducing an experiment.
 BASELINE_RUN="${BASELINE_RUN:-}"
-FAIR_COMPARISON="${FAIR_COMPARISON:-0}"
+FAIR_COMPARISON="${FAIR_COMPARISON:-1}"
 TASK_IDS="${TASK_IDS:-}"
 SEED="${SEED:-42}"
 MODEL="${MODEL:-deepseek-flash}"
@@ -34,7 +34,7 @@ Default: launch the complete serial workflow in a detached session.
 --dry-run: print the full plan without GPU/model calls or writing artifacts.
 --foreground: run in this shell (useful under a job scheduler).
 --resume-pending: with --foreground, reuse a prepared batch with no started arms.
-Environment: PY, KERNELBENCH_PATH, GPU_ID (0/1/2/3), REPEATS (default 3),
+Environment: PY, KERNELBENCH_PATH, GPU_ID (0/1/2/3), REPEATS (default 1),
 SEED (default 42), MODEL, API_BASE_URL, API_KEY_ENV, BATCH_NAME.
 OPTIMIZATION_ROUNDS (default 3); BASELINE_RUN may reference an existing
 O-M- run directory for REPEATS=1. Only the other three arms are then launched.
@@ -44,7 +44,7 @@ This mode requires REPEATS=1 and no BASELINE_RUN.
 GPU_WAIT_SECONDS sets the maximum idle wait per check (default 600 seconds).
 GPU sampling is every 60 seconds; launch requires four consecutive quiet
 samples (spanning 3 minutes), <=512MiB, zero utilization, no compute processes.
-FAIR_COMPARISON=1 enables per-repeat shared response replay, ordered candidate
+FAIR_COMPARISON=1 (default) enables per-repeat shared response replay, ordered candidate
 selection, and the FP32/IEEE candidate contract. Requires a fresh batch.
 TASK_IDS optionally selects explicit comma-separated IDs instead of full L1.
 HELP
@@ -142,6 +142,9 @@ plan['fairness_protocol'] = FAIRNESS_PROTOCOL if fair else 'legacy'
 from utils.providers.phase_policy import POLICY_VERSION, PROFILES
 calibrated = fair and api_host == 'api.deepseek.com'
 plan['llm_policy'] = {'version': POLICY_VERSION, 'profiles': PROFILES, 'transport_retries': 1} if calibrated else {'version': 'legacy'}
+print(f'Protocol: {plan["fairness_protocol"]}; repeats={os.environ["REPEATS"]}; '
+      f'optimization_rounds={os.environ["OPTIMIZATION_ROUNDS"]}; '
+      f'llm_policy={plan["llm_policy"]["version"]}')
 for repeat in range(1, int(os.environ['REPEATS']) + 1):
     for arm_index, (arm, optimize, mode) in enumerate(arms):
         name = f'r{repeat:02d}_{arm}'
@@ -189,7 +192,9 @@ for repeat in range(1, int(os.environ['REPEATS']) + 1):
                              'memory_mode': mode, 'seed': config['random_seed'],
                              'gpu_id': config['gpu_id']})
         print(f'{name}: {len(ids)} tasks, optimize={optimize}, memory={mode}, '
-              f'seed={config["random_seed"]}, gpu={config["gpu_id"]}')
+              f'seed={config["random_seed"]}, gpu={config["gpu_id"]}, '
+              f'optimization_rounds={config["optimization_rounds"]}, '
+              f'fair_comparison={config["fair_comparison"]}, llm_policy={config["llm_policy"]}')
         if not dry:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(config, indent=2) + '\n')

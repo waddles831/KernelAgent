@@ -288,7 +288,8 @@ optimization. These are unpaired end-to-end runs, including the O+ arms.
 cd /data/root/work/KernelAgent
 # Validate configs and print full task coverage; no model/GPU calls or artifacts.
 bash scripts/run_l1_2x2_continual.sh --dry-run
-# Default: 3 repeats of all four arms, serially on GPU 0, detached with setsid.
+# Default: one repeat, three optimization rounds, V10 fair protocol.
+# All four arms run serially on GPU 0, detached with setsid.
 bash scripts/run_l1_2x2_continual.sh
 # Optional overrides; --foreground is intended for a scheduler/managed shell.
 GPU_ID=1 REPEATS=3 SEED=42 BATCH_NAME=l1_continual_trial \
@@ -297,22 +298,28 @@ GPU_ID=1 REPEATS=3 SEED=42 BATCH_NAME=l1_continual_trial \
 
 Environment overrides: `PY`, `KERNELBENCH_PATH`, `GPU_ID` (0–3), `GPU_IDS`, `REPEATS`,
 `OPTIMIZATION_ROUNDS`, `BASELINE_RUN`, `GPU_WAIT_SECONDS`, `SEED`, `MODEL`, `API_BASE_URL`,
-`API_KEY_ENV`, `BATCH_NAME`. Defaults use the
+`API_KEY_ENV`, `BATCH_NAME`, `FAIR_COMPARISON`. Defaults use the
 venv interpreter and DeepSeek server settings above. Key values stay in `.env`
 or the environment; generated configs contain only the key variable name.
 The evaluator seed is shared across arms within each repeat and incremented
 between repeats; this does **not** seed LLM sampling. Use `REPEATS >= 3` for
 comparisons of these independently generated kernels.
 
-For an initial full-coverage engineering run, reduce to `REPEATS=1` and
-`OPTIMIZATION_ROUNDS=1`: four arms still cover all 100 tasks, for 400 task
-executions. Keep candidate count and correctness trials unchanged. This gives
-an initial trajectory and does not establish repeatable statistical benefit.
-An existing O- M- run can be retained (including while it is still running) by
+The initial full-coverage run defaults to `REPEATS=1`,
+`OPTIMIZATION_ROUNDS=3`, and `FAIR_COMPARISON=1`, using
+`replay-ordered-fp32-ieee-v10` and DeepSeek `phase-v1`. Four arms cover all
+100 tasks, for 400 task executions. Candidate count and correctness trials
+remain unchanged. This gives an initial trajectory and does not establish
+repeatable statistical benefit. Dry-run output prints the resolved protocol,
+repeat count, rounds, and each arm’s fairness and LLM-policy settings.
+
+Legacy baseline reuse requires explicitly opting out with `FAIR_COMPARISON=0`;
+it is not allowed for the fresh V10 comparison. An existing O- M- run can be
+retained (including while it is still running) by
 setting `BASELINE_RUN` to its `experiments/r01_o_minus_m_minus` directory:
 
 ```bash
-GPU_ID=1 REPEATS=1 OPTIMIZATION_ROUNDS=1 \
+FAIR_COMPARISON=0 GPU_ID=1 REPEATS=1 OPTIMIZATION_ROUNDS=3 \
   BASELINE_RUN=/absolute/path/to/existing/experiments/r01_o_minus_m_minus \
   bash scripts/run_l1_2x2_continual.sh
 ```
@@ -329,7 +336,7 @@ IDs in reporting; GPU-to-GPU differences can affect measured performance.
 To restart all four arms from scratch on the four A30 cards:
 
 ```bash
-GPU_IDS=0,1,2,3 REPEATS=1 OPTIMIZATION_ROUNDS=1 \
+GPU_IDS=0,1,2,3 REPEATS=1 OPTIMIZATION_ROUNDS=3 \
   bash scripts/run_l1_2x2_continual.sh
 ```
 
@@ -514,13 +521,13 @@ fallbacks, and compares only the intersection of valid task IDs across arms.
 The pilot does not automatically launch a full experiment after completion:
 successful orchestration alone does not establish optimization benefit.
 
-Legacy single-repeat runs use independent LLM samples and choose the first
+Explicit legacy runs (`FAIR_COMPARISON=0`) use independent LLM samples and choose the first
 candidate to finish verification. Even the first task, with empty memory, can
 therefore produce very different kernels and speedups. Those differences cannot
 be attributed to memory. Use the following protocol for a new controlled run:
 
 ```bash
-FAIR_COMPARISON=1 GPU_IDS=0,1,2,3 REPEATS=1 OPTIMIZATION_ROUNDS=1 \
+FAIR_COMPARISON=1 GPU_IDS=0,1,2,3 REPEATS=1 OPTIMIZATION_ROUNDS=3 \
   bash scripts/run_l1_2x2_continual.sh
 ```
 

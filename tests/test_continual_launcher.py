@@ -23,7 +23,7 @@ def baseline_environment(tmp_path):
                   optimize=False, memory_mode='off', selected_task_ids=[1, 2])
     (baseline / 'config.json').write_text(json.dumps(config))
     return dict(os.environ, PY=sys.executable, KERNELBENCH_PATH=str(dataset),
-                BASELINE_RUN=str(baseline), GPU_ID='1', REPEATS='1',
+                BASELINE_RUN=str(baseline), GPU_ID='1', REPEATS='1', FAIR_COMPARISON='0',
                 OPTIMIZATION_ROUNDS='1', SEED='42', MODEL='deepseek-flash',
                 API_BASE_URL='https://api.deepseek.com', API_KEY_ENV='DEEPSEEK_API_KEY',
                 BATCH_NAME='dry_run_reuse_test')
@@ -39,6 +39,21 @@ def test_reuses_matching_baseline_without_writing(tmp_path):
     assert result.returncode == 0, result.stderr
     assert 'reuse ' in result.stdout
     assert result.stdout.count('2 tasks,') == 3
+    assert not (ROOT / 'runs/dry_run_reuse_test').exists()
+
+
+def test_full_defaults_use_one_repeat_three_rounds_and_v10(tmp_path):
+    env = baseline_environment(tmp_path)
+    env.update(BASELINE_RUN='', GPU_IDS='', TASK_IDS='')
+    for key in ('REPEATS', 'OPTIMIZATION_ROUNDS', 'FAIR_COMPARISON'):
+        env.pop(key, None)
+    result = launch(env)
+    assert result.returncode == 0, result.stderr
+    assert 'Protocol: replay-ordered-fp32-ieee-v10; repeats=1; optimization_rounds=3; llm_policy=phase-v1' in result.stdout
+    assert result.stdout.count('2 tasks,') == 4
+    assert result.stdout.count('optimization_rounds=3, fair_comparison=True, llm_policy=phase-v1') == 4
+    assert 'r02_' not in result.stdout
+    assert 'Task IDs: 1,2' in result.stdout
     assert not (ROOT / 'runs/dry_run_reuse_test').exists()
 
 
