@@ -121,6 +121,60 @@ DISALLOWED_TORCH_PATTERNS = [
 ]
 
 
+def without_unused_reference_harness(source: str) -> str:
+    """Project only unused standalone test definitions out of the source scan.
+
+    This never changes the executed candidate or its source fingerprint.
+    Unknown source forms and ModelNew submissions retain the full scan.
+    """
+    tree = ast.parse(source)
+    if not any(isinstance(n, ast.FunctionDef) and n.name == 'kernel_function'
+               for n in tree.body) or any(
+                   isinstance(n, ast.ClassDef) and n.name == 'ModelNew'
+                   for n in tree.body):
+        return source
+    names = {'Model', 'get_inputs', 'get_init_inputs', 'test_kernel'}
+    def inert_definition(node):
+        if node.decorator_list:
+            return False
+        if isinstance(node, ast.FunctionDef):
+            defaults = [*node.args.defaults, *filter(None, node.args.kw_defaults)]
+            return not any(isinstance(child, ast.Call)
+                           for default in defaults for child in ast.walk(default))
+        return all(
+            (isinstance(child, ast.FunctionDef) and inert_definition(child))
+            or isinstance(child, ast.Pass)
+            or (isinstance(child, ast.Expr) and isinstance(child.value, ast.Constant)
+                and isinstance(child.value.value, str))
+            for child in node.body)
+    removable = {n.name: n for n in tree.body
+                 if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names
+                 and inert_definition(n)}
+    main_guards = [n for n in tree.body if isinstance(n, ast.If)
+                   and ast.dump(n.test) == ast.dump(ast.parse(
+                       "__name__ == '__main__'", mode='eval').body)]
+    kept = [n for n in tree.body if n not in removable.values() and n not in main_guards]
+    while True:
+        used = {n.id for root in kept for n in ast.walk(root)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        required = [name for name in removable if name in used]
+        if not required:
+            break
+        kept.extend(removable.pop(name) for name in required)
+    used = {n.id for root in kept for n in ast.walk(root)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    # Remove only unused nn imports belonging to the discarded reference code.
+    for n in kept:
+        if isinstance(n, ast.Import):
+            n.names = [a for a in n.names if not (
+                a.name == 'torch.nn' and (a.asname or 'torch') not in used)]
+        elif isinstance(n, ast.ImportFrom) and n.module == 'torch':
+            n.names = [a for a in n.names if not (
+                a.name == 'nn' and (a.asname or a.name) not in used)]
+    kept = [n for n in kept if not isinstance(n, (ast.Import, ast.ImportFrom)) or n.names]
+    return ast.unparse(ast.Module(body=kept, type_ignores=[]))
+
+
 class VerificationWorker:
     """Worker that verifies and refines a single kernel implementation."""
 
@@ -322,6 +376,12 @@ class VerificationWorker:
 
     def _detect_pytorch_compute(self, kernel_code: str) -> str | None:
         """Detect disallowed PyTorch usage inside the kernel wrapper."""
+        # Generated standalone self-tests may carry an unused reference Model.
+        # Keep scanning every executable statement and every helper except these
+        # conventional harness definitions, and retain any harness definition
+        # referenced by the actual implementation (including indirect calls).
+        if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
+            kernel_code = without_unused_reference_harness(kernel_code)
         sanitized = self._strip_comments_and_strings(kernel_code)
         for pattern, message in DISALLOWED_TORCH_PATTERNS:
             if pattern.search(sanitized):

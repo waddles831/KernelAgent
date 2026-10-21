@@ -96,3 +96,30 @@ O−M+ 的 memory 使用原始 JSONL 的字节前缀重建，不包含任何 tas
 任务 1–40，从 task41 继续。其他组保持原计划；M+ 的历史检查点哈希仍为
 `2bd92571efec17bf`。原中断记录与成本保留在父批次，不能选择性删除或当作
 一次正常成功的优化结果。
+
+### Task57: unused reference self-test rejected by optimizer
+
+The continuation `l1_2x2_full_v10_cachefix_resume_20261021T034703Z`
+stopped at task57 because the optimizer's whole-file PyTorch scan rejected
+`import torch.nn as nn`. The saved candidate also contained an unused reference
+`Model`, input factories and standalone self-test; its `kernel_function` performs
+Triton computation. Generation used the project contract successfully, while
+optimizer initial verification rejected the unrelated harness before executing it.
+
+In fair-comparison mode the static scan now omits only unused conventional
+reference/test definitions and their unused nn imports. Dependencies referenced
+by the implementation remain checked, including indirect calls. Module-level
+computation, decorated definitions and import-time defaults remain checked.
+The executed source, candidate fingerprint, numerical contract, timing protocol,
+API budgets and optimization rounds are unchanged. Legacy scanning is unchanged.
+Tests cover valid unused harnesses and prohibited direct/indirect reference calls,
+PyTorch computation and import-time side effects.
+
+The identical task57 candidate (SHA256
+`e89ea79dbbb89c630e12af8b9ac8e2ef9c74fde56747f669125b8893cc6cfe5a`)
+passed the saved optimizer project-contract test on physical GPU3 after repair.
+Evidence is in the stopped batch's `task57_verifier_repair/audit.json`.
+Recovery imports only O+M− tasks1–56; task57's failed optimization is excluded
+from the valid prefix. Other arm prefixes and the byte-preserved M+ task37
+checkpoint remain unchanged. The stopped run and diagnostic overhead are retained
+for the final provenance/cost audit.
