@@ -428,6 +428,11 @@ the current full batch. Use a separate supplemental batch and saved original
 candidates; retain original results and do not reroll failed candidates. A
 supplement on a saved M+ trajectory does not establish what its later memory
 would have contained under corrected measurements.
+The subsequent optimizer-path failure and repaired continuation batch are also
+documented in that investigation. Repair configs explicitly select
+`benchmark_cache_policy=preallocate`; `resume_prefix_dir` can reuse a reviewed
+contiguous prefix in a fresh run directory. A continual-memory continuation
+requires an exact historical memory-version match, not the final store.
 
 ### Controlled candidate replay and FP32 precision (opt-in)
 

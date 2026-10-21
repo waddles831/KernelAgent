@@ -41,6 +41,8 @@ class RunnerConfig:
     # (torch.backends.*.allow_tf32 = False) so correctness is not confounded by
     # a hardware TF32 path.
     correctness_allow_tf32: bool = False
+    benchmark_cache_policy: str = 'legacy'
+    resume_prefix_dir: str | None = None
     # Verify generated kernels against the project evaluator's contract test
     # (seeded float32, allclose 1e-3, output dtype match) instead of an
     # LLM-generated test.
@@ -114,6 +116,8 @@ class RunnerConfig:
         return cls(**data)
 
     def validate(self) -> None:
+        if self.benchmark_cache_policy not in ('legacy', 'preallocate'):
+            raise ValueError('benchmark_cache_policy must be legacy or preallocate')
         if self.llm_policy not in ('legacy', 'phase-v1'):
             raise ValueError('llm_policy must be legacy or phase-v1')
         if self.fair_comparison and (

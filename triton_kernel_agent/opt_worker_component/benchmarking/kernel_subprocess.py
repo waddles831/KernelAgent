@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -161,12 +162,15 @@ def _benchmark(
 ) -> float:
     """Benchmark a kernel function using triton.testing.do_bench."""
     try:
-        ms = tt.do_bench(
-            lambda: fn(*inputs, *init_inputs),
-            warmup=warmup,
-            rep=rep,
-            return_mode="mean",
-        )
+        import os
+        from kernelbench_runner.benchmark_memory import benchmark_cache_scope
+        with benchmark_cache_scope(os.environ.get('KERNELAGENT_BENCHMARK_CACHE_POLICY', 'legacy')):
+            ms = tt.do_bench(
+                lambda: fn(*inputs, *init_inputs),
+                warmup=warmup,
+                rep=rep,
+                return_mode="mean",
+            )
         print(f"{name}: {ms:.4f} ms (mean over {rep} runs)")
         return ms
     except Exception as exc:
@@ -476,6 +480,7 @@ def main():
         sys.exit(1)
 
     results: dict[str, Any] = {
+        "benchmark_cache_policy": os.environ.get('KERNELAGENT_BENCHMARK_CACHE_POLICY', 'legacy'),
         "problem": str(args.problem),
         "size": args.size,
         "device": str(device),

@@ -130,6 +130,7 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
         env["OPENAI_BASE_URL"] = config.api_base_url
     env["OPENAI_MODEL"] = config.model
     env["CUDA_VISIBLE_DEVICES"] = str(config.gpu_id)
+    env['KERNELAGENT_BENCHMARK_CACHE_POLICY'] = config.benchmark_cache_policy
     # Explicit config gates keep running legacy batches on their old protocol.
     for key in ('KERNELAGENT_FAIR_COMPARISON', 'KERNELAGENT_RESPONSE_CACHE_DIR',
                 'KERNELAGENT_RESPONSE_CACHE_EVENTS', 'KERNELAGENT_TEST_TIMEOUT_S', 'KERNELAGENT_LLM_TIMEOUT_S',
@@ -568,8 +569,13 @@ def run_experiment(
     )
 
     results_path = run_dir / "task_results.jsonl"
+    from .resume_prefix import seed_prefix
+    inherited_ids = seed_prefix(config.resume_prefix_dir, run_dir,
+        [int(path.name.split('_', 1)[0]) for path in task_paths])
     for task_path in task_paths:
         task_id = int(task_path.name.split("_", 1)[0])
+        if task_id in inherited_ids:
+            continue
         task_name = task_path.name
         task_key = f"{task_id:03d}_{task_path.stem}"
         task_artifacts = run_dir / "kernels" / task_key
@@ -785,6 +791,8 @@ def run_experiment(
                 str(config.gpu_id),
                 "--allow-tf32",
                 str(int(config.correctness_allow_tf32)),
+                "--benchmark-cache-policy",
+                config.benchmark_cache_policy,
             ]
             for architecture in config.gpu_arch:
                 evaluation_command.extend(["--gpu-arch", architecture])

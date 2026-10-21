@@ -426,14 +426,17 @@ def time_with_triton_do_bench(
         def wrapped_fn():
             return kernel_fn(*args)
 
-        times = triton_testing.do_bench(
-            fn=wrapped_fn,
-            warmup=warmup,
-            rep=rep,
-            grad_to_none=None,
-            quantiles=None,
-            return_mode="all",
-        )
+        import os
+        from kernelbench_runner.benchmark_memory import benchmark_cache_scope
+        with benchmark_cache_scope(os.environ.get('KERNELAGENT_BENCHMARK_CACHE_POLICY', 'legacy')):
+            times = triton_testing.do_bench(
+                fn=wrapped_fn,
+                warmup=warmup,
+                rep=rep,
+                grad_to_none=None,
+                quantiles=None,
+                return_mode="all",
+            )
 
     return times
 
