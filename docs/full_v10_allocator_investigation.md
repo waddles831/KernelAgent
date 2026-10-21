@@ -123,3 +123,17 @@ Recovery imports only O+M− tasks1–56; task57's failed optimization is exclud
 from the valid prefix. Other arm prefixes and the byte-preserved M+ task37
 checkpoint remain unchanged. The stopped run and diagnostic overhead are retained
 for the final provenance/cost audit.
+
+The first recovery exposed another standalone harness name, `run_tests`, which
+kept its otherwise unused reference Model in the conservative dependency scan.
+It was added to the conventional harness set; called harnesses still remain
+prohibited. Verification now exercises the actual `NvidiaVerifier` entry point
+on both saved variants, rather than relying only on a direct contract-test call.
+
+That recovery also regenerated task57 through Fuser, producing a different
+starting source despite the shared response cache. It is excluded from the
+primary trajectory. The next recovery pins task57 to the *first* saved candidate
+using the existing `starting_kernel_root` mechanism, with only task57 present in
+that directory. This prevents a pipeline retry from selecting a new candidate.
+The original generation cost and both failed recovery costs remain auditable;
+tasks58 onward use normal generation. No candidate source is hand-edited.

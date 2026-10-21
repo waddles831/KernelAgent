@@ -133,7 +133,7 @@ def without_unused_reference_harness(source: str) -> str:
                    isinstance(n, ast.ClassDef) and n.name == 'ModelNew'
                    for n in tree.body):
         return source
-    names = {'Model', 'get_inputs', 'get_init_inputs', 'test_kernel'}
+    names = {'Model', 'get_inputs', 'get_init_inputs', 'test_kernel', 'run_tests'}
     def inert_definition(node):
         if node.decorator_list:
             return False
@@ -151,6 +151,7 @@ def without_unused_reference_harness(source: str) -> str:
                  if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names
                  and inert_definition(n)}
     main_guards = [n for n in tree.body if isinstance(n, ast.If)
+                   and not n.orelse
                    and ast.dump(n.test) == ast.dump(ast.parse(
                        "__name__ == '__main__'", mode='eval').body)]
     kept = [n for n in tree.body if n not in removable.values() and n not in main_guards]

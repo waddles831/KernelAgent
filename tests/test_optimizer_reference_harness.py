@@ -43,3 +43,12 @@ def test_import_time_harness_side_effects_remain_prohibited(monkeypatch):
         '@torch.relu(torch.ones(1))\ndef test_kernel(): pass\n',
     ):
         assert scan('import torch\nimport torch.nn as nn\n' + reference + '\ndef kernel_function(x): return x', monkeypatch)
+
+def test_run_tests_harness_does_not_keep_reference_alive(monkeypatch):
+    source = HARNESS.replace('test_kernel', 'run_tests') + '\ndef kernel_function(x): return x\n'
+    assert scan(source, monkeypatch) is None
+    assert scan(source + '\ndef helper(x): return run_tests()', monkeypatch)
+
+def test_main_guard_else_is_not_discarded(monkeypatch):
+    source = 'import torch\ndef kernel_function(x): return x\nif __name__ == "__main__":\n    pass\nelse:\n    torch.relu(torch.ones(1))\n'
+    assert scan(source, monkeypatch)
