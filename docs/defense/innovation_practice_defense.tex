@@ -1,0 +1,564 @@
+% !TeX program = xelatex
+% UTF-8. Set the Overleaf compiler to XeLaTeX, or run XeLaTeX twice locally.
+% This file can be compiled on its own without image or data files.
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage[UTF8,fontset=fandol]{ctex}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+% Optional cover fields. Fill in the submission details before the defense.
+\newcommand{\Presenter}{}
+\newcommand{\Affiliation}{}
+\newcommand{\DefenseDate}{}
+
+\definecolor{Ink}{HTML}{122234}
+\definecolor{Navy}{HTML}{101F30}
+\definecolor{Muted}{HTML}{43576A}
+\definecolor{Teal}{HTML}{007C73}
+\definecolor{Mint}{HTML}{71E3CE}
+\definecolor{Ice}{HTML}{E7F5F1}
+\definecolor{Cloud}{HTML}{EDF2F6}
+\definecolor{Rule}{HTML}{CED8E0}
+\definecolor{Slate}{HTML}{5A7088}
+\definecolor{Rust}{HTML}{9B4D31}
+\definecolor{White}{HTML}{FFFFFF}
+
+\setbeamersize{text margin left=0.69cm,text margin right=0.69cm}
+\setbeamercolor{normal text}{fg=Ink,bg=White}
+\setbeamercolor{structure}{fg=Teal}
+\setbeamercolor{frametitle}{fg=Ink,bg=White}
+\setbeamercolor{footline}{fg=Muted,bg=White}
+\setbeamercolor{block title}{fg=Ink,bg=Cloud}
+\setbeamercolor{block body}{fg=Ink,bg=Cloud}
+\setbeamercolor{callout}{fg=Ink,bg=Ice}
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize item}{\scriptsize\raise0.16ex\hbox{\color{Teal}$\blacktriangleright$}}
+\setbeamertemplate{itemize subitem}{\tiny\raise0.17ex\hbox{\color{Slate}$\bullet$}}
+\setbeamertemplate{frametitle}{%
+  \vspace{0.18cm}\nointerlineskip
+  \begin{beamercolorbox}[leftskip=0.69cm,rightskip=0.69cm,sep=0pt]{frametitle}
+    \usebeamerfont{frametitle}\strut\insertframetitle\strut\par
+  \end{beamercolorbox}%
+  \vspace{0.10cm}\nointerlineskip
+  \hspace{0.69cm}{\color{Rule}\rule{14.62cm}{0.45pt}}\par
+}
+\setbeamertemplate{footline}{%
+  \begin{beamercolorbox}[wd=\paperwidth,ht=2.55ex,dp=1.45ex,leftskip=0.69cm,rightskip=0.69cm]{footline}
+    \scriptsize KernelAgent\enspace /\enspace \insertsectionhead
+    \hfill\insertframenumber\,/\,\inserttotalframenumber
+  \end{beamercolorbox}%
+}
+
+\newcommand{\mplus}{\ensuremath{\mathrm{M}^{+}}}
+\newcommand{\mminus}{\ensuremath{\mathrm{M}^{-}}}
+\newcommand{\source}[1]{\par\vspace{0.13cm}{\scriptsize\color{Muted}#1\par}}
+\newcommand{\callout}[1]{%
+  \begin{beamercolorbox}[wd=\linewidth,sep=0.18cm]{callout}
+    \small #1
+  \end{beamercolorbox}%
+}
+\newcommand{\stat}[2]{%
+  {\color{Teal}\fontsize{25}{29}\selectfont\bfseries #1}\par
+  \vspace{0.04cm}{\small #2}\par
+}
+\newcommand{\refline}[2]{\par\noindent\textbf{#1}\enspace #2\par\vspace{0.10cm}}
+
+\tikzset{
+  flow/.style={draw=Rule,fill=Cloud,rounded corners=2pt,align=center,
+               minimum height=0.84cm,inner sep=5pt,font=\small},
+  added/.style={flow,draw=Teal!60,fill=Ice},
+  arrow/.style={-{Latex[length=2.0mm]},thick,draw=Slate},
+  greenarrow/.style={arrow,draw=Teal},
+  caption/.style={font=\scriptsize,text=Muted,align=center}
+}
+
+\title{面向跨任务经验积累的低成本自进化 GPU Kernel 智能体}
+\subtitle{A Cost-efficient Self-evolving GPU Kernel Agent with Cross-task Experience}
+\hypersetup{pdftitle={面向跨任务经验积累的低成本自进化 GPU Kernel 智能体},pdfauthor={\Presenter},
+            colorlinks=true,urlcolor=Teal,linkcolor=Ink}
+
+\begin{document}
+
+\begingroup
+\setbeamercolor{background canvas}{bg=Navy}
+\begin{frame}[plain]
+\begin{tikzpicture}[remember picture,overlay]
+  \fill[Mint] ([xshift=1.11cm,yshift=-0.61cm]current page.north west)
+    rectangle ++(1.03cm,-0.07cm);
+  \draw[Slate,line width=0.55pt]
+    ([xshift=0.82cm,yshift=1.03cm]current page.south west) --
+    ([xshift=-0.82cm,yshift=1.03cm]current page.south east);
+\end{tikzpicture}
+\vspace*{0.72cm}
+\hspace*{0.13cm}
+\begin{minipage}{13.75cm}
+  {\color{Mint}\large 创新实践答辩}\par
+  \vspace{0.48cm}
+  {\color{White}\fontsize{24}{31}\selectfont\bfseries
+    面向跨任务经验积累的\par
+    低成本自进化 GPU Kernel 智能体\par}
+  \vspace{0.42cm}
+  {\color{White!74}\large A Cost-efficient Self-evolving GPU Kernel Agent\par
+  with Cross-task Experience\par}
+  \vspace{0.71cm}
+  {\color{Mint}\small\bfseries KernelAgent / Triton / KernelBench L1}\par
+  \vspace{0.20cm}
+  {\color{White!79}\small \Presenter\quad\Affiliation\quad\DefenseDate\par}
+\end{minipage}
+\end{frame}
+\endgroup
+
+\section{研究背景与内容}
+
+\begin{frame}[t]{每换一道题，都要重新探索吗？}
+\vspace{0.15cm}
+\begin{columns}[T,onlytextwidth]
+  \begin{column}{0.56\textwidth}
+    \textbf{现有流程的成本}
+    \begin{itemize}\setlength{\itemsep}{0.18cm}
+      \item 从 PyTorch 到高性能 Triton，通常要生成多个候选，再编译、校验和计时。
+      \item NCU 和题内反馈能指导本题迭代。完成一题后，后续题仍可能重复探索类似的分块、访存或归约方案。
+      \item 经验能否复用，取决于目标算子的输入形状、布局和实际瓶颈。
+    \end{itemize}
+  \end{column}
+  \begin{column}{0.40\textwidth}
+    \begin{beamercolorbox}[wd=\linewidth,sep=0.23cm]{callout}
+      {\color{Teal}\bfseries 本项目对自进化的定义}\par
+      \vspace{0.12cm}
+      完成的任务增多后，积累的成功和失败经验能让后续未见任务逐步受益。收益可以体现在成功率、正确性约束下的性能，或达到同等质量的调用成本。
+    \end{beamercolorbox}
+    \vspace{0.25cm}
+    {\small GEAK、AI CUDA Engineer 和 KernelAgent 提供了生成、测量反馈与演化搜索的参考。}
+  \end{column}
+\end{columns}
+\source{相关工作与评测基准 [1--3]。}
+\end{frame}
+
+\begin{frame}[t]{从计划书到实际交付}
+\vspace{0.10cm}
+\small
+\renewcommand{\arraystretch}{1.22}
+\begin{tabular}{@{}p{3.30cm}p{10.8cm}@{}}
+  \toprule
+  \textbf{计划书目标} & \textbf{本次实现与评估} \\
+  \midrule
+  建立任务重置基线 & 采用 KernelAgent 生成多个候选并验证选优，以仅保留题内反馈的分支作基线。 \\
+  构建可累积的经验库 & 记录代码、诊断、验证和失败原因，自动提炼带适用条件和测量证据的经验。 \\
+  测量性能与成本 & 在同一起点下比较等预算优化，报告四阶段留出结果、成功率和 token 账本。 \\
+  验证迁移与分析失效 & 在未入库的任务上评估，复验单条规则并做等搬运量布局消融。 \\
+  \bottomrule
+\end{tabular}
+\vspace{0.24cm}
+\callout{计划书把低成本设为研究目标。主实验完成了固定预算比较；one-shot 未作为独立主对照，等质量成本下降仍待验证。}
+\source{实现与实验协议 [1,4]。}
+\end{frame}
+
+\section{框架与改动范围}
+
+\begin{frame}[t]{KernelAgent 基线如何生成和优化算子}
+\vspace{0.08cm}
+\centering
+\begin{tikzpicture}[node distance=0.34cm]
+  \node[flow,text width=2.04cm] (pytorch) {PyTorch\\算子定义};
+  \node[flow,text width=2.42cm,right=of pytorch] (generate) {LLM 生成\\Triton 候选};
+  \node[flow,text width=2.65cm,right=of generate] (verify) {编译与数值校验\\对照 PyTorch};
+  \node[flow,text width=2.36cm,right=of verify] (incumbent) {已验证的\\起始 kernel};
+  \draw[arrow] (pytorch) -- (generate);
+  \draw[arrow] (generate) -- (verify);
+  \draw[arrow] (verify) -- (incumbent);
+
+  \node[flow,text width=2.04cm,below=0.99cm of pytorch] (profile) {NCU 采集\\硬件指标};
+  \node[flow,text width=2.42cm,right=of profile] (diagnose) {Roofline 分类\\LLM 瓶颈诊断};
+  \node[flow,text width=2.65cm,right=of diagnose] (edit) {重写并验证\\基准计时};
+  \node[flow,text width=2.36cm,right=of edit] (best) {更新本题\\最优 kernel};
+  \draw[arrow] (incumbent.south) -- ++(0,-0.46) -| (profile.north);
+  \draw[arrow] (profile) -- (diagnose);
+  \draw[arrow] (diagnose) -- (edit);
+  \draw[arrow] (edit) -- (best);
+  \draw[arrow] (best.south) -- ++(0,-0.48) -| (profile.south);
+  \node[caption] at ($(profile.south)!0.52!(best.south)+(0,-0.79)$)
+    {根据已测到的性能和失败反馈，继续本题优化};
+\end{tikzpicture}
+
+\vspace{0.28cm}
+\begin{minipage}{0.98\textwidth}
+  \callout{KernelAgent 负责候选生成、校验和硬件反馈驱动的搜索。通用入口还可通过 Fuser 做子图拆分与组合。}
+  \source{KernelAgent 仓库、框架文档及硬件反馈说明 [1]。}
+\end{minipage}
+\end{frame}
+
+\begin{frame}[t]{创新实践改动了哪些位置}
+\vspace{0.10cm}
+\small
+\renewcommand{\arraystretch}{1.35}
+\begin{tabular}{@{}p{2.40cm}p{5.02cm}p{6.31cm}@{}}
+  \toprule
+  \textbf{位置} & \textbf{沿用的能力} & \textbf{本项目新增或调整的能力} \\
+  \midrule
+  生成与优化 & Triton 候选、NCU、LLM 诊断及本题优化史 &
+    所有初始候选继续独立生成。跨任务建议只进入常规优化完成后的额外轮。 \\
+  经验层 & 可记录的 kernel、诊断与优化工件 &
+    \texttt{kernel\_memory/} 内记录和提炼经验，检索匹配项，检查适配依据并记录实际改动。 \\
+  评估层 & KernelBench 题目和参考实现 &
+    \texttt{kernelbench\_runner/} 固定共同起点、阶段快照、等预算比较及保留／回退。 \\
+  运行层 & GPU 上的正确性验证与计时 &
+    冻结任务顺序和配置，分阶段检查覆盖、失败与收益，保留可追溯产物。 \\
+  \bottomrule
+\end{tabular}
+\vspace{0.22cm}
+\callout{实现采用外部经验库。模型权重固定，题内反馈在两组始终开启。}
+\source{代码与主实验预注册 [1,4]。}
+\end{frame}
+
+\begin{frame}[t]{一条经验如何进入下一道题}
+\vspace{0.12cm}
+\centering
+\begin{tikzpicture}[node distance=0.31cm]
+  \node[flow,text width=2.67cm] (record) {采集源任务\\ \scriptsize 代码、诊断与测量};
+  \node[added,text width=2.67cm,right=of record] (distill) {提炼并提交\\ \scriptsize 条件、改动与结果};
+  \node[added,text width=2.67cm,right=of distill] (adapt) {检索和适配\\ \scriptsize 核对形状、布局与瓶颈};
+  \node[flow,text width=2.67cm,right=of adapt] (guard) {试验与回退\\ \scriptsize 正确性与同卡计时};
+  \draw[greenarrow] (record) -- (distill);
+  \draw[greenarrow] (distill) -- (adapt);
+  \draw[greenarrow] (adapt) -- (guard);
+  \draw[greenarrow,dashed] (guard.south) -- ++(0,-0.50) -| (distill.south);
+  \node[caption,fill=White,inner sep=2pt] at ($(distill.south)!0.52!(guard.south)+(0,-0.50)$)
+    {仅积累题的结果可进入下一阶段的记忆};
+\end{tikzpicture}
+
+\vspace{0.31cm}
+\begin{columns}[T,onlytextwidth]
+  \begin{column}{0.48\textwidth}
+    \textbf{用代码和测量约束经验}\par
+    \small 绑定经验与源任务的实际代码变化和测量。失败或退化可保留为边界证据。
+  \end{column}
+  \begin{column}{0.47\textwidth}
+    \textbf{给目标题留出探索空间}\par
+    \small 检查当前代码与诊断。建议不适用时可拒绝并继续本题优化，退化的候选回退至已验证起点。
+  \end{column}
+\end{columns}
+\source{经验采集、在线提炼、检索与共同起点协议 [4]。}
+\end{frame}
+
+\section{实验设计}
+
+\begin{frame}[t]{固定普通优化结果，只改变跨任务经验}
+\vspace{0.12cm}
+\centering
+\begin{tikzpicture}[node distance=0.31cm]
+  \node[flow,text width=2.40cm] (seed) {生成 3 个候选\\验证、计时选优};
+  \node[flow,text width=2.42cm,right=of seed] (ordinary) {2 轮常规优化\\两组共享};
+  \node[flow,text width=2.52cm,right=of ordinary] (start) {共同起点\\ \scriptsize 代码、诊断与测试};
+  \node[added,text width=3.15cm,anchor=west] (on)
+    at ($(start.east)+(0.74,0.78)$) {\mplus{} 一轮额外搜索\\允许读跨任务经验};
+  \node[flow,text width=3.15cm,anchor=west] (off)
+    at ($(start.east)+(0.74,-0.78)$) {\mminus{} 一轮额外搜索\\空跨任务记忆};
+  \draw[arrow] (seed) -- (ordinary);
+  \draw[arrow] (ordinary) -- (start);
+  \draw[greenarrow] (start.east) -- ++(0.36,0) |- (on.west);
+  \draw[arrow] (start.east) -- ++(0.36,0) |- (off.west);
+\end{tikzpicture}
+
+\vspace{0.25cm}
+\begin{minipage}{0.98\textwidth}
+  \callout{两组均开启常规优化和 NCU，使用相同的额外轮数、验证与回退规则。只保留通过正确性校验、且两次配对计时均超过采用门槛的候选。}
+  \vspace{0.17cm}
+  {\small 每题先算相对共同起点的延迟降幅，再比较两条分支。这样普通优化阶段的随机分叉不会进入同题对比。}
+  \source{保留门槛取 0.25\% 延迟降幅与两倍同代码对数计时差中的较严者。实验预注册 [4]。}
+\end{minipage}
+\end{frame}
+
+\begin{frame}[t]{四阶段任务流，留出题从不回流}
+\vspace{0.08cm}
+\centering
+\begin{tikzpicture}[node distance=0.32cm]
+  \foreach \i/\n in {1/20,2/40,3/60,4/80}{
+    \node[added,text width=2.43cm,minimum height=0.73cm] (f\i)
+      at ({(\i-1)*3.48},0) {\textbf{F\i}\\积累题 20 道};
+    \node[flow,text width=2.43cm,minimum height=0.73cm,below=0.36cm of f\i] (h\i)
+      {\textbf{H\i}\\留出题 5 道};
+    \node[caption,below=0.08cm of h\i] {此前已完成 \n{} 道积累题};
+    \draw[greenarrow] (f\i) -- (h\i);
+  }
+  \foreach \i/\j in {1/2,2/3,3/4}{
+    \draw[arrow] (h\i.east) -- ++(0.30,0) |- (f\j.west);
+  }
+\end{tikzpicture}
+
+\vspace{0.28cm}
+\begin{minipage}{0.98\textwidth}
+  \begin{itemize}\small\setlength{\itemsep}{0.13cm}
+    \item 从空库开始。\mplus{} 评估 F\(k\) 时只读前序折；整折结束后才提交经验。H\(k\) 使用刚提交的快照，留出题永不入库。
+    \item KernelBench L1 按算子家族分层，提前确定顺序和潜在迁移关系。DeepSeek（配置名 \texttt{deepseek-flash}），四张 A30。
+    \item 100 道题 \(\times\) 2 个随机种子 \(\times\) 2 个分支 \(=\) \textbf{400 个结果}。每 100 个结果检查一次。
+  \end{itemize}
+  \source{冻结任务划分、关系图、配置与主实验预注册 [4]。}
+\end{minipage}
+\end{frame}
+
+\section{实验结果与分析}
+
+\begin{frame}[t]{400 个结果完成，留出题未见明确平均收益}
+\vspace{0.08cm}
+\begin{columns}[T,onlytextwidth]
+  \begin{column}{0.30\textwidth}\stat{400 / 400}{已记录的计划结果}\end{column}
+  \begin{column}{0.30\textwidth}\stat{394 / 400}{正确且有效，两分支各 197}\end{column}
+  \begin{column}{0.32\textwidth}\stat{40 / 40}{留出题 × 种子的有效配对}\end{column}
+\end{columns}
+\vspace{0.26cm}
+\centering
+\begin{tikzpicture}[x=0.57cm,y=0.62cm]
+  \node[anchor=west,font=\small\bfseries] at (-7,2.05)
+    {留出题最终延迟变化（\mplus{} 相对 \mminus{}）};
+  \draw[Rule,thick] (-7,0)--(10,0);
+  \draw[Slate,densely dashed] (0,0)--(0,1.22);
+  \foreach \x/\s in {-5/$-5\%$,0/$0\%$,5/$+5\%$,10/$+10\%$}{
+    \draw[Slate] (\x,0.08)--(\x,-0.08) node[below,font=\scriptsize,text=Muted]{\s};
+  }
+  \draw[Teal,line width=1.6pt] (-4.76,0.67)--(8.00,0.67);
+  \draw[Teal,thick] (-4.76,0.53)--(-4.76,0.81) (8.00,0.53)--(8.00,0.81);
+  \fill[Teal] (0.95,0.67) circle[radius=0.075cm];
+  \node[above=2pt,font=\small\bfseries,text=Teal] at (0.95,0.67) {$+0.95\%$};
+  \node[font=\scriptsize,text=Muted] at (-5.35,-1.04) {开启记忆更快};
+  \node[font=\scriptsize,text=Muted] at (7.52,-1.04) {开启记忆更慢};
+\end{tikzpicture}
+
+\vspace{0.06cm}
+\begin{minipage}{0.98\textwidth}
+  \small 95\% 区间从快 4.76\% 到慢 8.00\%。两组各有 3 个无效结果，均发生在共同起点阶段的积累题，留出配对完整。
+  \source{按题进行算子家族分层 bootstrap，保留两个种子的配对。主实验分析 [5]。}
+\end{minipage}
+\end{frame}
+
+\begin{frame}[t]{各阶段的提速没有随经验稳定上升}
+\vspace{0.05cm}
+\begin{columns}[T,onlytextwidth]
+  \begin{column}{0.65\textwidth}
+  \centering
+  \begin{tikzpicture}[x=0.54cm,y=0.24cm]
+    \foreach \y in {0,3,6,9,12}{
+      \draw[Rule] (0,\y)--(14.7,\y);
+      \node[anchor=east,font=\scriptsize,text=Muted] at (-0.1,\y) {\y\%};
+    }
+    \foreach \cx/\on/\off/\label in {2.05/3.13/12.48/H1,5.6/9.17/9.38/H2,9.15/7.17/0.88/H3,12.7/0.86/0.83/H4}{
+      \fill[Teal] ({\cx-0.96},0) rectangle ({\cx-0.30},\on);
+      \fill[Slate] ({\cx+0.30},0) rectangle ({\cx+0.96},\off);
+      \node[above=1.3pt,font=\scriptsize,text=Teal] at ({\cx-0.63},\on) {\on};
+      \node[above=1.3pt,font=\scriptsize,text=Slate] at ({\cx+0.63},\off) {\off};
+      \node[below=2pt,font=\small\bfseries] at (\cx,0) {\label};
+    }
+  \end{tikzpicture}
+  \par\vspace{0.11cm}
+  \small {\color{Teal}\rule{0.23cm}{0.10cm}}\,\mplus{}\quad
+  {\color{Slate}\rule{0.23cm}{0.10cm}}\,\mminus{}\qquad
+  相对各题共同起点的延迟降幅
+  \end{column}
+  \begin{column}{0.31\textwidth}
+  \small
+  \textbf{H3 的优势主要来自一个随机种子，H4 两组持平。}\par
+  \vspace{0.18cm}
+  累积斜率的区间跨零，有预注册关联的任务也未显示更强收益。\par
+  \vspace{0.18cm}
+  每个 H 阶段各有 5 道不同题，曲线比较的是每题相对自身起点的增益。
+  \end{column}
+\end{columns}
+\source{降幅为 \(1-\mathrm{GMR}(T_{\mathrm{final}}/T_0)\)。两种子等权；数值以百分比表示。主实验分析 [5]。}
+\end{frame}
+
+\begin{frame}[t]{成本账本显示，低成本仍是待验证目标}
+\vspace{0.03cm}
+\begin{columns}[T,onlytextwidth]
+  \begin{column}{0.37\textwidth}
+    \stat{3,726 万}{主实验观察到的 token}
+    \vspace{0.29cm}
+    \stat{37.9\%}{用在经验提炼与语义筛选}
+    \vspace{0.20cm}
+    {\small 两项记忆操作合计 318 次模型调用、1,412 万 token。}
+  \end{column}
+  \begin{column}{0.59\textwidth}
+    \small
+    \renewcommand{\arraystretch}{1.30}
+    \begin{tabular}{@{}p{3.04cm}rr@{}}
+      \toprule
+      \textbf{观测归属} & \textbf{调用数} & \textbf{万 token} \\
+      \midrule
+      共同阶段 & 962 & 1,233.5 \\
+      \mminus{} 分支 & 512 & 616.4 \\
+      \mplus{} 分支优化 & 417 & 464.4 \\
+      \mplus{} 提炼与筛选 & 318 & 1,412.0 \\
+      \bottomrule
+    \end{tabular}
+    \vspace{0.22cm}
+    \callout{两组各 197 个成功结果。按当次账本、剔除共用阶段，每个成功结果约归属 3.13 万 token（\mminus{}）与 9.52 万 token（\mplus{}）。}
+  \end{column}
+\end{columns}
+\source{观察账本含缓存和归档复用的影响，仅计当次记录的请求用量。两组轮数固定，未测达到同一质量所需的动态成本，也无账单金额。数据 [6]。}
+\end{frame}
+
+\begin{frame}[t]{复验一条规则：能迁移，也能通过验证}
+\vspace{0.11cm}
+\begin{columns}[T,onlytextwidth]
+  \begin{column}{0.46\textwidth}
+    \textbf{task 53 → task 49}\par
+    \vspace{0.12cm}
+    \small 源题是按维求最小值，目标题是按维求最大值。
+    agent 从源题提取极值归约模板，经三次独立源题测试后入库；目标题按自己的算子语义适配规则。
+    \vspace{0.22cm}
+
+    {\color{Teal}\bfseries 目标题正确性通过，经验候选被采用。}
+  \end{column}
+  \begin{column}{0.50\textwidth}
+    \small
+    \renewcommand{\arraystretch}{1.37}
+    \begin{tabular}{@{}p{4.05cm}r@{}}
+      \toprule
+      \textbf{目标上的方法} & \textbf{延迟降幅} \\
+      \midrule
+      有经验规则的分支 & 5.81\% \\
+      独立优化对照 & 6.97\% \\
+      \bottomrule
+    \end{tabular}
+    \vspace{0.25cm}
+    \callout{经验候选最终比对照慢约 1.24\%。规则被采纳，仍需看它是否增加了普通探索之外的收益。}
+  \end{column}
+\end{columns}
+\source{独立于主实验的单路径机制复验，seed 241173。降幅基于各分支留存计时与验证起点。记录 [7]。}
+\end{frame}
+
+\begin{frame}[t]{布局消融：哪一部分真的带来提速}
+\vspace{0.10cm}
+\begin{columns}[T,onlytextwidth]
+  \begin{column}{0.48\textwidth}
+    \textbf{task 77 → task 73，转置三维卷积}\par
+    \vspace{0.1cm}
+    \small 源题上只改变权重排列，两条源轨迹的延迟分别下降约 53.5\% 和 12.4\%。\par
+    \vspace{0.18cm}
+    目标题保持算子语义，比较源经验对应的布局、原布局和搬运量相同的另一种布局。
+  \end{column}
+  \begin{column}{0.48\textwidth}
+    \small
+    \renewcommand{\arraystretch}{1.37}
+    \begin{tabular}{@{}p{3.73cm}r@{}}
+      \toprule
+      \textbf{目标题比较} & \textbf{两次复测} \\
+      \midrule
+      经验布局相对原布局 & 快约 10.0--10.1\% \\
+      经验布局相对替代布局 & 慢约 0.14--0.19\% \\
+      \bottomrule
+    \end{tabular}
+    \vspace{0.22cm}
+    同代码噪声约 0.47\%。三种实现均通过语义校验。
+  \end{column}
+\end{columns}
+\vspace{0.24cm}
+\callout{改布局可提速，但这次测试未显示经验所指定的轴有额外收益。仅与原实现对比，会把一般性的布局收益归给具体经验。}
+\source{固定代码、同卡计时的离线机制消融，无模型调用。源题与目标题结果 [8]。}
+\end{frame}
+
+\begin{frame}[t]{失败分析：经验正确落地仍可能退化}
+\vspace{0.08cm}
+\small
+\renewcommand{\arraystretch}{1.38}
+\begin{tabular}{@{}p{2.20cm}p{5.22cm}p{6.33cm}@{}}
+  \toprule
+  \textbf{环节} & \textbf{观察} & \textbf{影响} \\
+  \midrule
+  经验供给 & 后续小试两个种子分别得到 0 和 4 个合格源任务。 &
+      同一批题也可能产出不同经验，算子相关只是潜在迁移机会。 \\
+  目标适配 & task 78 确实在主要卷积 kernel 上改了分块宽度；候选校验通过，但内部计时慢约 9.1\%。 &
+      同类改动的方向受目标形状和已有实现影响。最终回退避免了这次退化。 \\
+  效果归因 & 独立空记忆搜索中，8 对里有 2 对的保留增益相差超过 5\%。 &
+      比相同起点提速也可能来自额外搜索。需要等预算对照与独立复验。 \\
+  \bottomrule
+\end{tabular}
+\vspace{0.25cm}
+\callout{后续小试 H2 有 6 个有效配对，保留延迟的几何均值比为 1.000，未复现额外收益。}
+\source{固定改动小试与独立空记忆搜索诊断 [9--10]。}
+\end{frame}
+
+\section{结论}
+
+\begin{frame}[t]{完成了可测的闭环，累积收益仍待建立}
+\vspace{0.12cm}
+\begin{columns}[T,onlytextwidth]
+  \begin{column}{0.51\textwidth}
+    \textbf{本次实践交付}
+    \begin{itemize}\setlength{\itemsep}{0.19cm}
+      \item 在 KernelAgent 上实现从采集、提炼、适配到验证回退的跨任务闭环。
+      \item 用共同起点与等额外轮数比较记忆策略，完成四阶段、400 个结果的主实验。
+      \item 通过规则复验与布局消融说明，单条经验可跨题被执行，并在特定条件下降低延迟。
+    \end{itemize}
+  \end{column}
+  \begin{column}{0.45\textwidth}
+    \begin{beamercolorbox}[wd=\linewidth,sep=0.22cm]{callout}
+      \textbf{证据边界}\par\vspace{0.11cm}
+      \small 两组成功率均为 98.5\%。当前样本未证实稳定的累积收益和等质量成本下降。内容与重置对照未进入主实验。\par
+      \vspace{0.18cm}
+      \textbf{下一项研究问题}\par\vspace{0.08cm}
+      在未参与调试的目标上，一条已独立验证的源经验，能否稳定优于同成本的替代建议？
+    \end{beamercolorbox}
+  \end{column}
+\end{columns}
+\source{主实验、账本与机制复验 [5--9]。}
+\end{frame}
+
+\begin{frame}[plain]
+\vfill
+\centering
+{\color{Teal}\rule{1.07cm}{1.5pt}}\par
+\vspace{0.27cm}
+{\fontsize{28}{34}\selectfont\bfseries 谢谢\par}
+\vspace{0.24cm}
+{\large 欢迎提问}\par
+\vfill
+\end{frame}
+
+\section{备查}
+
+\begin{frame}[t]{备查｜主要估计量与复现设置}
+\vspace{0.06cm}
+\small
+对每题和每个随机种子，令 \(T_0\) 为共享 kernel 的计时，\(T_+,T_-\) 为两分支保留后的计时。令
+\[
+g_+=1-T_+/T_0,\qquad
+g_-=1-T_-/T_0,\qquad
+d=\log(T_-/T_+).
+\]
+\(d>0\) 表示记忆分支在同一起点的增益比较中占优。相同代码端点复用验证，保留两分支记录。
+\vspace{0.13cm}
+
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}p{4.33cm}rrp{4.35cm}@{}}
+  \toprule
+  \textbf{主实验量} & \textbf{点估计} & \textbf{95\% 区间} & \textbf{口径} \\
+  \midrule
+  累积斜率 \(\beta\) & +0.0203 & [--0.0126,\,0.0694] & 增加 60 道可见积累题 \\
+  机会项 \(\gamma\) & --0.0118 & [--0.0558,\,0.0229] & 潜在关联任务的额外优势 \\
+  留出题 \(\overline{d}\) & --0.0095 & [--0.0769,\,0.0487] & 20 道留出题几何均值对比 \\
+  \bottomrule
+\end{tabular}
+\vspace{0.20cm}
+
+\small 随机种子 241110 与 241111；按题分层重采样。首两阶段 100 个题目 × 种子起点中，98 个复用存档，另有 3 个空记忆分支复用兼容结果。推断条件包含共同起点和已观察到的搜索；主门槛未通过。
+\source{预注册、完整结果与分析脚本 [4--5]。}
+\end{frame}
+
+\begin{frame}[t]{备查｜公开资料与本地证据}
+\vspace{0.03cm}
+\footnotesize
+\refline{[1]}{\href{https://github.com/pytorch-labs/KernelAgent}{KernelAgent 源码}、\href{https://pytorch.org/blog/kernelagent-hardware-guided-gpu-kernel-optimization-via-multi-agent-orchestration/}{PyTorch 技术说明}；本地 \texttt{docs/KERNELAGENT\_ARCHITECTURE.md}。}
+\refline{[2]}{\href{https://arxiv.org/abs/2507.23194}{GEAK}；\href{https://sakana.ai/ai-cuda-engineer/}{The AI CUDA Engineer}。}
+\refline{[3]}{\href{https://openreview.net/forum?id=yeoN1iQT1x}{KernelBench 论文}、\href{https://github.com/ScalingIntelligence/KernelBench}{开源基准}。}
+\refline{[4]}{主实验目录 \texttt{runs/common\_start\_reused\_baseline\_20261124/} 内的 \texttt{PREREG.md}、\texttt{plan.json}；\texttt{docs/ACCUMULATIVE\_SPLIT\_241109.json} 与关联图。}
+\refline{[5]}{同一目录的 \texttt{stage4\_analysis.json}、\texttt{stage4\_completed.json}；\texttt{scripts/analyze\_memory\_v5\_online.py}。}
+\refline{[6]}{同一目录的 \texttt{observed\_cost\_summary.json}，按分支与提炼／筛选事件汇总的观察用量。}
+\refline{[7]}{\texttt{runs/source53\_task49\_profile\_matched\_20261118/LIVE\_RESULTS.json}。}
+\refline{[8]}{\texttt{runs/task77\_reduction\_channel\_layout\_20261130/RESULTS.json} 与\par
+  \texttt{runs/task73\_split\_verification\_transfer\_20261130/RESULTS.json}。}
+\refline{[9]}{\texttt{runs/common\_start\_literal\_trial\_20261129/capture\_repair/F2\_H2\_REVIEW.json}。}
+\refline{[10]}{\texttt{runs/common\_start\_independent\_blank\_20261126/CALIBRATION\_RESULT.json}。}
+\end{frame}
+
+\end{document}

@@ -15,3 +15,7 @@
 - 探索阶段保留 [medium 结果](../runs/stratified_medium_20261105/FINAL_REPORT.md)、[advisory 小试](../runs/advisory_blocked_pilot_20261107/FINAL_REPORT.md)和[自动经验闭环](../runs/automatic_experience_loop_20261109/REPORT.md)。
 
 公开分支保留主要实验协议、结果摘要和代表性验证证据。逐次请求、执行日志、临时 kernel 与运行快照保存在原实验工作区。结果记录中的绝对路径对应原实验机器。
+
+## 答辩材料
+
+- [放映 PDF](defense/innovation_practice_defense.pdf)和 [Beamer 源稿](defense/innovation_practice_defense.tex)。
