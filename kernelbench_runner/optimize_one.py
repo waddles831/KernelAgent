@@ -209,21 +209,23 @@ def _build_memory_config(args: argparse.Namespace) -> dict[str, Any] | None:
         return None
     path = Path(args.memory_config)
     if not path.exists():
-        return None
+        raise ValueError('Requested run-memory configuration does not exist')
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(payload, dict) or (payload.get("mode") or "off") == "off":
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError('Invalid requested run-memory configuration') from exc
+    if not isinstance(payload,dict):raise ValueError('Run-memory configuration must be an object')
+    if (payload.get("mode") or "off") == "off":
         return None
 
     from kernel_memory.features import extract_task_features
 
     payload = dict(payload)
+    payload["phase"] = "optimization"
     payload["run_id"] = args.run_id
     payload["task_id"] = args.task_id
     payload["task_name"] = args.task_name
-    payload["task_features"] = extract_task_features(args.problem.resolve())
+    payload["task_features"] = payload.get("task_features") or extract_task_features(args.problem.resolve())
     payload["compatibility"] = _detect_environment(args.model, args.gpu_arch)
     payload["evidence_dir"] = str(args.log_dir)
     return payload
@@ -272,6 +274,9 @@ def main() -> int:
             check_candidate_file(args.kernel)
             metadata['precision_policy'] = PRECISION_POLICY
         args.log_dir.mkdir(parents=True, exist_ok=True)
+        from utils.timeout_contract import runtime as runtime_timeouts
+        metadata['effective_timeouts']=runtime_timeouts()
+        (args.log_dir/'effective_timeouts.json').write_text(json.dumps(metadata['effective_timeouts'],indent=2)+'\n')
         test_source = build_test_source(args.problem.read_text(), seed=args.seed) if enabled() else build_test_source()
         (args.log_dir / "test.py").write_text(test_source, encoding="utf-8")
 

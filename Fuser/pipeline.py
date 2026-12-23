@@ -130,6 +130,7 @@ def run_pipeline(
         verify=verify,
         max_iters=compose_max_iters,
         target_platform=target_platform,
+        test_timeout_s=test_timeout_s,
     )
     return {
         "run_dir": str(run_dir),

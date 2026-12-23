@@ -10,9 +10,13 @@ Retrieval ranking is intentionally simple, explainable and hardware-scoped:
    profiling was unavailable; nothing is derived from latency alone.
 3. Evidence quality (support count / measurement availability), while always
    keeping room for regressions.
-4. Anti-leakage: items produced by the *current* task are excluded by default
-   so a task cannot be helped by its own past solution.  This is reported as a
-   separate "same-task reuse" case rather than unseen-task transfer.
+4. Cross-task attribution: this long-term-store query excludes the current
+   task's records by default. Runtime stores are private to this run. This
+   does NOT exclude the current optimization trajectory's short-term history,
+   reflexions, verification feedback, profiles or incumbent kernel: those are
+   supplied through the normal optimizer context to both M- and M+ arms.
+   Opt-in retrieval of saved same-task solutions is a separate same-task-reuse
+   treatment, not evidence of cross-task transfer.
 """
 
 from __future__ import annotations
@@ -44,6 +48,12 @@ def _record_compat_key(compat: dict[str, Any] | None) -> str | None:
 def _applicability_match(query, source):
     # Environment and a boilerplate class name do not establish transferability.
     generic = {'reshape', 'transpose', 'cat', 'normalization'}
+    if query.get('memory_protocol') in ('quality-v2', 'quality-v3', 'quality-v4', 'quality-v5'):
+        generic |= {'elementwise', 'loss'}
+    if query.get('memory_protocol') in ('quality-v2', 'quality-v3', 'quality-v4', 'quality-v5'):
+        qops,sops=set(query.get('op_hints') or []),set(source.get('op_hints') or [])
+        if 'conv' in qops and 'conv' in sops and (('depthwise_conv' in qops) != ('depthwise_conv' in sops)):
+            return False
     shared = (set(query.get('op_hints') or []) & set(source.get('op_hints') or [])) - generic
     same_source = query.get('source_sha256') and query.get('source_sha256') == source.get('source_sha256')
     return bool(shared or same_source)
@@ -221,6 +231,10 @@ def _attempt_applicability(attempt: dict[str, Any]) -> str:
 
 def _score(item: dict[str, Any], *, compat_key: str) -> float:
     score = 0.0
+    if item.get("same_input_geometry"):
+        score += 1.0
+    if item.get("code_evidence"):
+        score += 0.5
     if item.get("compatibility_match"):
         score += 3.0
     if item.get("bottleneck_match"):
@@ -246,8 +260,18 @@ def retrieve_measured(
     include_failures: bool = True,
     allow_foreign_compat: bool = False,
     allow_same_task: bool = False,
+    phase: str = "generation",
+    performance_state: dict | None = None,
+    retrieval_policy: str = "normal",
+    retrieval_seed: int = 42,
+    query_nonce: str = "",
+    semantic_pool: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Return ``(items, stats)`` with bounded, ranked measured experience."""
+    if retrieval_policy=='disabled':
+        return [],{'retrieval_policy':'disabled','retrieval_basis':'disabled','total_candidates':0,'disabled_no_store_read':True}
+    state_excluded=0
+    contract_excluded=0
     compat_key = compatibility.get("compatibility_key")
     summaries = store.read_summaries()
     attempts = store.read_attempts()
@@ -284,9 +308,95 @@ def retrieve_measured(
             )
         )
 
+    if task_features.get("memory_protocol") in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
+        records = {r.get("record_id", r.get("summary_id")): r
+                   for r in [*task_results, *attempts, *summaries]}
+        enriched = []
+        for item in candidates:
+            record = records[item['source_id']]
+            if task_features.get('memory_protocol')=='quality-v5' and record.get('memory_protocol')!='quality-v5':
+                contract_excluded+=1
+                continue
+            required_contract=task_features.get('verification_contract')
+            if required_contract=='semantic-v3' and record.get('phase')=='optimization' and record.get('qualification_parent_passed') is False:
+                contract_excluded+=1
+                continue
+            if task_features.get('invocation_protocol')=='explicit-state-v1' and record.get('invocation_protocol')!='explicit-state-v1':
+                contract_excluded+=1
+                continue
+            if required_contract in ('semantic-v2','semantic-v3') and record.get('verification_contract')!=required_contract:
+                contract_excluded+=1
+                continue
+            if required_contract in ('semantic-v2','semantic-v3') and (record.get('kind')=='summary' or record.get('correctness_status') in ('internal_passed','project_passed')) and record.get('verification_passed') is not True:
+                contract_excluded+=1
+                continue
+            if required_contract in ('semantic-v2','semantic-v3') and record.get('phase')=='optimization' and record.get('verification_passed') is True and not record.get('verification_test_sha256'):
+                contract_excluded+=1
+                continue
+            item['verification_contract']=record.get('verification_contract')
+            item['memory_namespace_id']=record.get('memory_namespace_id')
+            item['verification_passed']=record.get('verification_passed')
+            item['error_summary']=record.get('error_summary')
+            # Generic generation success is superseded by the project-verified
+            # task record. It is archival evidence, not a reusable strategy.
+            if record.get('phase') == 'generation':
+                continue
+            item['memory_protocol'] = task_features['memory_protocol']
+            item['runtime'] = (record.get('task_features') or {}).get('runtime')
+            item['source_op_hints'] = (record.get('task_features') or {}).get('op_hints')
+            item['code_evidence'] = record.get('code_evidence')
+            item['effect_evidence'] = record.get('effect_evidence')
+            item['action_key'] = record.get('actual_change',{}).get('action_key')
+            if task_features.get('memory_protocol') in ("quality-v4", "quality-v5") and record.get('phase')=='optimization':
+                # Raw suggestions remain archival. Retrieval can convey only
+                # observed implementation facts, failures and uncertain effects.
+                if not record.get('actual_change') and not record.get('error_summary'):continue
+            if item['kind'] == 'summary':
+                examples = [records.get(ref, {}) for ref in record.get('support_ids', [])]
+                example = next((r for r in examples if r.get('code_evidence')), examples[0] if examples else {})
+                item['code_evidence'] = example.get('code_evidence')
+                item['runtime'] = (example.get('task_features') or {}).get('runtime')
+                item['effect_evidence']=record.get('effect_evidence')
+                item['action_key'] = example.get('actual_change',{}).get('action_key')
+                item['example_task_id'] = example.get('task_id')
+                item['source_op_hints'] = (example.get('task_features') or {}).get('op_hints')
+                # A measured recommendation is a hypothesis about this exact
+                # candidate, not proof that the suggested mechanism caused gain.
+                item['action'] = (example.get('action') or {}).get('summary') or item['action']
+                if not item.get('code_evidence'):
+                    continue
+            source_runtime = item.get('runtime') or {}
+            query_runtime = task_features.get('runtime') or {}
+            from kernel_memory.runtime import geometry
+            item['same_input_geometry'] = bool(source_runtime.get('inputs')) and geometry(source_runtime.get('effective_evaluation_inputs', source_runtime.get('inputs'))) == geometry(query_runtime.get('inputs'))
+            if item['kind'] == 'task_result' and item.get('code_evidence'):
+                import json
+                item['action'] = 'Verified implementation facts: ' + json.dumps(item['code_evidence'].get('implementation_facts', {}), separators=(',', ':'))
+            if task_features.get('memory_protocol')=='quality-v5':
+                item['experience']=record.get('experience')
+                if not item['experience'] and record.get('kind')=='task_result':
+                    # Task-level generation examples are unconfirmed implementations,
+                    # with feature applicability only; no measured transformation.
+                    from kernel_memory.experience_v5 import conditions
+                    item['experience']={'version':'quality-v5','task_id':record.get('task_id'),
+                        'role':'implementation_case' if record.get('verification_passed') is True else 'counterexample','conditions':conditions(record.get('task_features',{}),None,''),
+                        'transformation':{'kind':'verified_implementation','observed':item.get('action')},
+                        'verification_status':'unconfirmed_case','reliable_gain_established':False}
+            enriched.append(item)
+        candidates = enriched
+        if task_features.get("memory_protocol")in ("quality-v3", "quality-v4", "quality-v5") and phase=="optimization" and retrieval_policy=='normal' and not semantic_pool:
+            from kernel_memory.state import state_candidates
+            previous_count=len(candidates)
+            candidates=state_candidates(candidates,records,performance_state)
+            state_excluded=previous_count-len(candidates)
+
     stats: dict[str, Any] = {
         "total_candidates": len(candidates),
+        "excluded_state": state_excluded,
+        "excluded_verification_contract": contract_excluded,
+        "query_state_status": (performance_state or {}).get("status", "missing_query_state") if phase=="optimization" else "not_applicable",
         "excluded_same_task": 0,
+        "excluded_future_task": 0,
         "excluded_incompatible": 0,
         "excluded_failures": 0,
         "excluded_irrelevant": 0,
@@ -295,6 +405,10 @@ def retrieve_measured(
 
     filtered: list[dict[str, Any]] = []
     for item in candidates:
+        if (store.namespace_id or task_features.get("memory_protocol") in ("quality-v2", "quality-v3", "quality-v4", "quality-v5")) and any(
+                int(t) > int(current_task_id) for t in item.get("source_task_ids", []) if t is not None):
+            stats["excluded_future_task"] += 1
+            continue
         if item.get("same_task") and not allow_same_task:
             stats["excluded_same_task"] += 1
             continue
@@ -316,7 +430,8 @@ def retrieve_measured(
         # across operator families; otherwise require an actual operator match.
         transferable = (item.get('bottleneck_match') and item.get('measurement_available')
                         and bool(item.get('transformation_tags')) and not item.get('is_failure'))
-        if not item.get('applicability_match') and not transferable:
+        state_matched = task_features.get('memory_protocol')in ('quality-v3', 'quality-v4', 'quality-v5') and phase=='optimization' and bool(item.get('state_match'))
+        if retrieval_policy=='normal' and not semantic_pool and not state_matched and not item.get('applicability_match') and not transferable:
             stats['excluded_irrelevant'] += 1
             continue
         filtered.append(item)
@@ -324,22 +439,82 @@ def retrieve_measured(
     # Deduplicate near-identical items by (kind, bottleneck, action).
     deduped: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
-    for item in sorted(filtered, key=lambda i: _score(i, compat_key=compat_key), reverse=True):
+    if retrieval_policy=='random':
+        import random
+        import hashlib
+        nonce=f'{retrieval_seed}:{current_task_id}:{query_nonce}'
+        rng=random.Random(int(hashlib.sha256(nonce.encode()).hexdigest(),16))
+        rng.shuffle(filtered)
+        order={i['source_id']:j for j,i in enumerate(filtered)}
+    for item in sorted(filtered, key=lambda i: (-order[i['source_id']] if retrieval_policy=='random' else ((i["state_match"]["score"],_score(i,compat_key=compat_key)) if i.get("state_match") else (_score(i,compat_key=compat_key),0))), reverse=True):
         if item.get("kind") == "task_result":
             key = ("task_result", str(item.get("source_id")), "")
         else:
             key = (
                 str(item.get("kind")),
                 str(item.get("bottleneck_category")),
-                str(item.get("action"))[:120],
+                str(item.get("action_key") or item.get("action")) if item.get("memory_protocol") in ("quality-v4", "quality-v5") else str(item.get("action"))[:120],
             )
+        if item.get("state_match"):
+            key=(*key,item.get("outcome"),(item.get("before_state") or {}).get("state_id"))
         if key in seen:
             continue
         seen.add(key)
-        item["score"] = _score(item, compat_key=compat_key)
+        item["score"] = item["state_match"]["score"] if item.get("state_match") else _score(item, compat_key=compat_key)
         deduped.append(item)
 
-    return deduped[:max_items], stats
+    if task_features.get("memory_protocol") in ("quality-v4", "quality-v5"):
+        from kernel_memory.semantics import deduplicate
+        deduped=deduplicate(deduped)
+    if task_features.get('memory_protocol')=='quality-v5':
+        from kernel_memory.experience_v5 import applicability, diversify
+        target=dict(task_features.get('experience_conditions') or {})
+        target['phase']=phase
+        qualified=[]
+        verifications={}
+        registry=store.directory/'experience_verifications.jsonl'
+        if registry.exists():
+            import json
+            verifications={row['experience_id']:row for row in store.read_verifications()}
+        for item in deduped:
+            if item.get('experience'):
+                entry=verifications.get(item['experience'].get('experience_id'))
+                if entry:
+                    from kernel_memory.experience_v5 import promotion
+                    validation=promotion(item['experience'],entry.get('repeat_evidence',[]),entry.get('semantic_qualification'))
+                    item['experience']=dict(item['experience'],verification_status=validation['status'],reliable_gain_established=validation['reliable_gain_established'],repeat_validation=validation)
+
+            if not item.get('experience'):continue
+            match=applicability(item['experience'],target)
+            item['applicability']=match
+            hard_mismatch = set(match['reasons']).intersection({'precision_mismatch', 'invocation_mismatch'})
+            if match['eligible'] or retrieval_policy=='random' or (semantic_pool and not hard_mismatch):qualified.append(item)
+        if retrieval_policy=='normal':
+            qualified.sort(key=lambda i:(bool(i['applicability'].get('transfer_verified')),bool(i['experience'].get('reliable_gain_established')),i.get('score',0)),reverse=True)
+        selected=diversify(qualified,max_items)
+        if semantic_pool:
+            # Broad deterministic candidate generation; semantics decide delivery.
+            # Limit per-task dominance without suppressing all negative evidence.
+            selected=[]
+            counts={}
+            for item in qualified:
+                task=(item.get('experience') or {}).get('task_id')
+                if counts.get(task, 0)>=2:continue
+                selected.append(item);counts[task]=counts.get(task,0)+1
+                if len(selected)>=max_items:break
+        stats['applicability_excluded']=len(deduped)-len(qualified)
+        stats['diversity_excluded']=len(qualified)-len(selected)
+    else:
+        selected=deduped[:max_items]
+    if task_features.get("memory_protocol")in ("quality-v3", "quality-v4") and phase=="optimization" and include_failures and max_items>=2:
+        negative=next((i for i in deduped if i.get("outcome") in ("failed","regressed")),None)
+        if negative and negative not in selected:
+            selected=selected[:max_items-1]+[negative]
+    stats["retrieval_basis"] = "profile_state" if task_features.get("memory_protocol")in ("quality-v3", "quality-v4", "quality-v5") and phase=="optimization" else "task_features"
+    stats['retrieval_policy']=retrieval_policy
+    if semantic_pool:stats['retrieval_basis']='semantic_candidate_pool'
+    if retrieval_policy=='disabled':selected=[]
+    return selected, stats
 
 
 def build_experience_context(
@@ -353,6 +528,9 @@ def build_experience_context(
     """Render measured experience as a clearly-labeled prompt block."""
     if not items:
         return ""
+    if any(item.get("memory_protocol") in ("quality-v2", "quality-v3", "quality-v4", "quality-v5") for item in items):
+        from kernel_memory.quality import render_context
+        return render_context(items, memory_version, frozen, compatibility, budget_chars)
 
     gpu = compatibility.get("gpu_name") or "unknown GPU"
     header = (

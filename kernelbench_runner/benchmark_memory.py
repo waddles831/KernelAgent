@@ -3,6 +3,20 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 
+def release_correctness_cache(cuda):
+    """Release inactive correctness allocations before creating timing inputs.
+
+    Otherwise a persistent timing input/flush buffer can split a freed multi-GiB
+    output segment. This boundary is outside all measured calls; live tensors,
+    cache flush size, warmup and timing remain unchanged.
+    """
+    cuda.synchronize()
+    before={'allocated':cuda.memory_allocated(),'reserved':cuda.memory_reserved()}
+    cuda.empty_cache()
+    after={'allocated':cuda.memory_allocated(),'reserved':cuda.memory_reserved()}
+    return {'policy':'semantic-v2-clear-correctness-cache-v1','before':before,'after':after}
+
+
 @contextmanager
 def benchmark_cache_scope(policy, driver=None):
     """Keep Triton's flush buffer outside freed multi-GiB output segments.

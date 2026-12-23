@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -100,26 +101,32 @@ def test_build_generation_memory_off(tmp_path: Path):
     assert context is None
 
 
-def test_build_generation_memory_retrieves(tmp_path: Path):
+def test_build_generation_memory_retrieves(tmp_path: Path,monkeypatch):
     from kernelbench_runner.generate_one import _build_generation_memory
 
     problem = tmp_path / "problem.py"
     problem.write_text(_PROBLEM, encoding="utf-8")
 
     compat = detect_environment(model="test-model")
-    store_dir = tmp_path / "snap"
-    store = MemoryStore(store_dir)
-    attempt = make_attempt(task_id=40, compatibility=compat)
+    store_dir = tmp_path / "memory"
+    store_dir.mkdir()
+    from kernel_memory.ownership import create_owner
+    create_owner(store_dir,'generation-test','r')
+    monkeypatch.setenv('KERNELAGENT_RUN_DIR',str(tmp_path));monkeypatch.setenv('KERNELAGENT_MEMORY_NAMESPACE_ID','generation-test')
+    store = MemoryStore(store_dir,namespace_id='generation-test')
+    attempt = make_attempt(task_id=1, compatibility=compat)
+    attempt['run_id']='r'
     attempt["task_features"]["op_hints"] = ["relu"]
     store.append_attempts([attempt])
     store.append_summaries(build_summaries(store.read_attempts()))
 
-    config = _write_generation_config(tmp_path, mode="frozen", store_dir=store_dir)
+    config = _write_generation_config(tmp_path, mode="continual", store_dir=store_dir)
+    payload=json.loads(config.read_text());payload['namespace_id']='generation-test';config.write_text(json.dumps(payload))
     args = SimpleNamespace(
         memory_config=config,
         run_id="r",
-        task_id=1,
-        task_name="1_task.py",
+        task_id=2,
+        task_name="2_task.py",
         problem=problem,
         model="test-model",
     )
@@ -129,8 +136,9 @@ def test_build_generation_memory_retrieves(tmp_path: Path):
     assert "CROSS-TASK EXPERIENCE" in context
     assert bridge.retrieval_records
     record = bridge.retrieval_records[0]
-    assert record["memory_mode"] == "frozen"
-    assert record["frozen"] is True
+    assert record["memory_mode"] == "continual"
+    assert record["frozen"] is False
+    assert record['memory_namespace_id']=='generation-test'
 
 
 def test_generation_session_dirs_handles_both_routes(tmp_path: Path):

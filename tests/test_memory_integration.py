@@ -174,7 +174,7 @@ def test_memory_bridge_retrieves_and_logs(tmp_path: Path):
         "task_features": task_features(),
         "max_items": 3,
     }
-    bridge = MemoryBridge(payload)
+    bridge = MemoryBridge(payload,allow_historical_read=True)
     assert bridge.enabled
     context = bridge.build_context(bottleneck_category="memory", round_num=1)
     assert "CROSS-TASK EXPERIENCE" in context

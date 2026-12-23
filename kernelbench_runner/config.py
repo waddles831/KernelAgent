@@ -42,6 +42,7 @@ class RunnerConfig:
     # a hardware TF32 path.
     correctness_allow_tf32: bool = False
     benchmark_cache_policy: str = 'legacy'
+    evaluation_protocol: str = 'legacy'
     resume_prefix_dir: str | None = None
     # Verify generated kernels against the project evaluator's contract test
     # (seeded float32, allclose 1e-3, output dtype match) instead of an
@@ -49,6 +50,7 @@ class RunnerConfig:
     generation_project_contract: bool = True
     fair_comparison: bool = False
     response_cache_dir: str | None = None
+    invocation_protocol: str = "legacy"
     llm_policy: str = "legacy"
     # Paired experiments: reuse fixed starting kernels instead of generating,
     # so optimization arms share identical starting points. Points at a
@@ -59,6 +61,13 @@ class RunnerConfig:
     benchmark_rep_ms: float = 100.0
     generation_timeout_s: int = 1800
     llm_timeout_s: int = 1200
+    timeout_protocol: str = "auto"
+    llm_retry_policy: str = "auto"
+    llm_phase_timeouts_s: dict[str, float] = field(default_factory=dict)
+    optimization_worker_timeout_s: float | None = None
+    optimization_benchmark_timeout_s: float | None = None
+    optimization_profile_timeout_s: float | None = None
+    optimization_gpu_lock_timeout_s: float | None = None
     agent_test_timeout_s: int = 300
     evaluation_timeout_s: int = 300
 
@@ -77,8 +86,15 @@ class RunnerConfig:
 
     # Cross-task memory (off by default; off preserves legacy behavior).
     # mode: off | collect | frozen | continual.  See docs/MEMORY_INTEGRATION_NOTES.md.
+    memory_retrieval_policy: str = "normal"
+    memory_retrieval_seed: int = 42
+    memory_protocol: str = "v1"
+    memory_distillation_protocol: str = "off"
+    memory_semantic_selection_protocol: str = "off"
+    memory_hypothesis_delivery: bool = True
+    memory_namespace_id: str | None = None
     memory_mode: str = "off"
-    memory_dir: str = str(REPO_ROOT / "memory")
+    memory_dir: str | None = None  # Allocated under the new run, never a shared fallback.
     memory_snapshot_dir: str | None = None
     memory_snapshot_label: str | None = None
     memory_max_items: int = 3
@@ -116,10 +132,28 @@ class RunnerConfig:
         return cls(**data)
 
     def validate(self) -> None:
+        from utils.timeout_contract import validate as validate_timeouts
+        validate_timeouts(self)
+        if self.memory_mode=='frozen' or self.memory_snapshot_dir:
+            raise ValueError('Each experiment owns an initially empty online memory; external snapshots are not runtime inputs')
+        if self.evaluation_protocol not in ('legacy', 'semantic-v2', 'semantic-v3'):
+            raise ValueError('evaluation_protocol must be legacy, semantic-v2 or semantic-v3')
+        if self.evaluation_protocol in ('semantic-v2','semantic-v3') and (not self.generation_project_contract or self.correctness_allow_tf32):
+            raise ValueError('semantic-v2 requires shared project verification and FP32 IEEE')
+        if self.evaluation_protocol in ('semantic-v2','semantic-v3') and self.memory_mode != 'off' and self.memory_protocol not in ('quality-v4','quality-v5'):
+            raise ValueError('semantic-v2 memory requires quality-v4 contract-aware retrieval')
+        if self.evaluation_protocol in ('semantic-v2','semantic-v3') and self.num_correct_trials < 3:
+            raise ValueError('semantic-v2 requires at least three correctness trials')
         if self.benchmark_cache_policy not in ('legacy', 'preallocate'):
             raise ValueError('benchmark_cache_policy must be legacy or preallocate')
-        if self.llm_policy not in ('legacy', 'phase-v1'):
-            raise ValueError('llm_policy must be legacy or phase-v1')
+        if self.evaluation_protocol=='semantic-v3' and self.num_correct_trials<5:
+            raise ValueError('semantic-v3 requires at least five correctness trials')
+        if self.invocation_protocol not in ('legacy','explicit-state-v1'):
+            raise ValueError('Unknown invocation_protocol')
+        if self.invocation_protocol=='explicit-state-v1' and (self.evaluation_protocol not in ('semantic-v2','semantic-v3') or not self.fair_comparison):
+            raise ValueError('explicit-state-v1 requires semantic-v2 fair comparison')
+        if self.llm_policy not in ('legacy', 'phase-v1','phase-v2'):
+            raise ValueError('llm_policy must be legacy, phase-v1 or phase-v2')
         if self.fair_comparison and (
             not self.response_cache_dir or self.correctness_allow_tf32
             or not self.generation_project_contract
@@ -190,6 +224,22 @@ class RunnerConfig:
         if self.optimization_timeout_s < 1:
             raise ValueError("optimization_timeout_s must be positive seconds")
         memory = self.memory_config()
+        if self.memory_distillation_protocol not in ('off', 'mechanism-hypothesis-v3', 'mechanism-facts-v1'):
+            raise ValueError('Unknown memory distillation protocol')
+        if not isinstance(self.memory_hypothesis_delivery, bool):
+            raise ValueError('memory_hypothesis_delivery must be boolean')
+        if self.memory_semantic_selection_protocol not in ('off', 'semantic-applicability-v1', 'semantic-applicability-v2', 'semantic-applicability-v3'):
+            raise ValueError('Unknown memory semantic selection protocol')
+        if self.memory_semantic_selection_protocol != 'off' and (
+            self.memory_protocol != 'quality-v5' or self.memory_mode != 'continual'
+            or self.evaluation_protocol != 'semantic-v3' or self.llm_policy != 'phase-v2'
+        ):
+            raise ValueError('Semantic selection requires continual quality-v5 semantic-v3 phase-v2 memory')
+        if self.memory_distillation_protocol != 'off' and (
+            self.memory_protocol != 'quality-v5' or self.memory_mode not in ('collect', 'continual')
+            or self.evaluation_protocol != 'semantic-v3' or self.llm_policy != 'phase-v2'
+        ):
+            raise ValueError('Distillation requires private quality-v5 semantic-v3 phase-v2 memory')
         if memory is not None:
             memory.validate()
 
@@ -200,6 +250,9 @@ class RunnerConfig:
         from kernel_memory.store import MemoryConfig
 
         return MemoryConfig(
+            protocol=self.memory_protocol,
+            namespace_id=self.memory_namespace_id,
+            retrieval_policy=self.memory_retrieval_policy, retrieval_seed=self.memory_retrieval_seed,
             mode=self.memory_mode,
             store_dir=self.memory_dir,
             snapshot_dir=self.memory_snapshot_dir,
@@ -209,6 +262,12 @@ class RunnerConfig:
             include_failures=self.memory_include_failures,
             allow_foreign_compat=self.memory_allow_foreign_compat,
             record_generation_traces=self.memory_record_generation_traces,
+            extra={'distillation_protocol': self.memory_distillation_protocol,
+                   'semantic_selection_protocol': self.memory_semantic_selection_protocol,
+                   'hypothesis_delivery': self.memory_hypothesis_delivery,
+                   'model': self.model, 'api_key_env': self.api_key_env,
+                   'response_cache_dir': self.response_cache_dir,
+                   'api_base_url': self.api_base_url},
         )
 
     def resolved_kernelbench_root(self) -> Path:

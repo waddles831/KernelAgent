@@ -90,20 +90,23 @@ class OpenAICompatibleProvider(BaseProvider):
         from . import phase_policy
         endpoint = str(getattr(self.client, 'base_url', '') or self.base_url or '')
         calibrated = phase_policy.enabled(endpoint)
-        metadata = {'phase': phase, 'policy': phase_policy.POLICY_VERSION if calibrated else 'legacy',
+        metadata = {'phase': phase, 'policy': phase_policy.active_version() if calibrated else 'legacy',
                     'max_tokens': params.get('max_tokens', params.get('max_completion_tokens'))}
         if calibrated:
             metadata.update(phase_policy.profile(phase))
             metadata['max_tokens'] = params.get('max_tokens', params.get('max_completion_tokens'))
             metadata['deadline_s'] = min(metadata['deadline_s'], float(os.environ.get('KERNELAGENT_LLM_TIMEOUT_S', '1200')))
         started = time.monotonic()
+        phase_policy.clear_transport_metadata()
         try:
             response = (phase_policy.create_completion(self.client, params, metadata['deadline_s'])
                         if calibrated else self.client.chat.completions.create(**params))
         except Exception as exc:
+            if calibrated:metadata['transport']=phase_policy.last_transport_metadata()
             phase_policy.record_event({**metadata, 'elapsed_s': time.monotonic() - started,
                                        'status': 'error', 'error_type': type(exc).__name__})
             raise
+        if calibrated:metadata['transport']=phase_policy.last_transport_metadata()
         return response, time.monotonic() - started, metadata
 
     def _response(self, response, choice, model_name, elapsed, metadata):

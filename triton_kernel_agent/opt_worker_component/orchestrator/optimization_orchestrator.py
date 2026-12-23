@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import json
+import os
+import hashlib
 import logging
 import re
 from collections import deque
@@ -83,9 +85,18 @@ class OptimizationAttempt:
     compute_sol_pct: float = 0.0
     memory_sol_pct: float = 0.0
     combined_sol_pct: float = 0.0
+    verification_contract: str | None = None
+    verification_test_sha256: str | None = None
+    invocation_protocol: str = "legacy"
     passed_verification: bool = False
     error_message: str = ""
     failure_stage: str = ""
+    candidate_source: str | None = None
+    parent_source: str | None = None
+    timing_reference_source: str | None = None
+    memory_decision: dict | None = None
+    before_state: dict | None = None
+    after_state: dict | None = None
 
     def format_for_prompt(self) -> str:
         """Format attempt for inclusion in optimization prompt."""
@@ -186,6 +197,9 @@ def _get_triton_kernel_metrics(ncu_metrics: dict[str, Any]) -> dict[str, Any]:
     """
     if not ncu_metrics:
         return {}
+    if '__profile_attribution__' in ncu_metrics:
+        from kernel_memory.profile_attribution import selected_metrics
+        return selected_metrics(ncu_metrics)
 
     # Filter out PyTorch kernels (they start with "at::" or "void at::")
     triton_kernels = {
@@ -349,6 +363,13 @@ class OptimizationOrchestrator:
         Returns:
             Tuple of (success, best_kernel_code, performance_metrics)
         """
+        if os.environ.get('KERNELAGENT_EVALUATION_PROTOCOL') in ('semantic-v2','semantic-v3'):
+            verification_module='semantic_v3' if os.environ['KERNELAGENT_EVALUATION_PROTOCOL']=='semantic-v3' else 'semantic_contract'
+            if not test_code or f'from kernelbench_runner.{verification_module} import validate_case,cases_for' not in test_code[0]:
+                raise RuntimeError(os.environ['KERNELAGENT_EVALUATION_PROTOCOL']+' requires the versioned primary verification test')
+        if os.environ.get('KERNELAGENT_INVOCATION_PROTOCOL')=='explicit-state-v1':
+            if not test_code or 'CALLING CONTRACT explicit-state-v1' not in test_code[0]:
+                raise RuntimeError('explicit-state-v1 requires its versioned primary test')
         self.logger.info("=" * 80)
         self.logger.info("Starting hardware-guided optimization")
         self.logger.info("=" * 80)
@@ -424,6 +445,9 @@ class OptimizationOrchestrator:
                 )
 
             if not bottleneck_results:
+                from kernelbench_runner.fairness import enabled
+                if enabled() and not ncu_metrics:
+                    raise RuntimeError("Optimization profiling failed; round was not executed")
                 self.logger.warning(
                     f"[{round_num}] No analysis available, skipping round"
                 )
@@ -439,6 +463,10 @@ class OptimizationOrchestrator:
             else:
                 primary = bottleneck_results[0]
 
+            performance_state = None
+            if self.memory_bridge is not None and self.memory_bridge.config.protocol in ("quality-v3", "quality-v4", "quality-v5"):
+                from kernel_memory.state import build_state
+                performance_state=build_state(primary.category,bottleneck_results,ncu_metrics,current_kernel,normalize=self.memory_bridge.config.protocol in ("quality-v4", "quality-v5"))
             # Get recent attempts for history (limit to history_size)
             recent_attempts = list(self.attempt_history)[-self.history_size :]
 
@@ -475,18 +503,28 @@ class OptimizationOrchestrator:
                 except Exception as e:
                     self.logger.warning(f"[{round_num}] RAG retrieval failed: {e}")
 
+            current_attempt.before_state = performance_state
             # Cross-task measured-memory retrieval.  This happens *after* the
             # diagnosis (primary bottleneck) is known and *before* the
             # optimization prompt is rendered, as required by the memory design.
             experience_context = None
-            if self.memory_bridge is not None:
+            current_delivery=None
+            retrieval_error=None
+            prompt_kernel=current_kernel
+            if self.memory_bridge is not None and self.memory_bridge.enabled:
                 try:
-                    experience_context = self.memory_bridge.build_context(
-                        bottleneck_category=primary.category,
+                    from kernel_memory.adoption import retrieve_scoped,strip_inherited_reports
+                    if self.memory_bridge.config.protocol=='quality-v5':
+                        prompt_kernel=strip_inherited_reports(current_kernel)
+                    experience_context,current_delivery,retrieval_error = retrieve_scoped(self.memory_bridge,
+                        bottleneck_category=(performance_state["primary"] if performance_state and self.memory_bridge.config.protocol in ("quality-v4", "quality-v5") else primary.category),
                         bottleneck_summary=primary.summary,
+                        performance_state=performance_state,
                         round_num=round_num,
                         worker_id=0,
+                        candidate_source=current_kernel,
                     )
+                    if retrieval_error:self.logger.warning(f'[{round_num}] memory delivery unavailable: {retrieval_error}')
                 except Exception as e:
                     self.logger.warning(
                         f"[{round_num}] memory retrieval failed: {e}"
@@ -495,7 +533,7 @@ class OptimizationOrchestrator:
 
             opt_prompt = self.prompt_manager.render_kernel_optimization_prompt(
                 problem_description=problem_description,
-                kernel_code=current_kernel,
+                kernel_code=prompt_kernel,
                 gpu_specs=self.gpu_specs,
                 roofline=roofline_result.to_dict() if roofline_result else {},
                 category=primary.category,
@@ -516,13 +554,35 @@ class OptimizationOrchestrator:
                 experience_context=experience_context,
             )
 
+            if os.environ.get('KERNELAGENT_EVALUATION_PROTOCOL') in ('semantic-v2','semantic-v3'):
+                from kernelbench_runner.project_test import SEMANTIC_RULES
+                semantic_rules=SEMANTIC_RULES
+                if os.environ.get('KERNELAGENT_EVALUATION_PROTOCOL')=='semantic-v3':
+                    from kernelbench_runner.semantic_v3 import RULES as V3_RULES
+                    semantic_rules=V3_RULES+' '+semantic_rules
+                opt_prompt='VERIFICATION CONTRACT\n'+semantic_rules+'\n\n'+opt_prompt
+            if os.environ.get('KERNELAGENT_INVOCATION_PROTOCOL')=='explicit-state-v1':
+                from kernelbench_runner.invocation import RULES
+                opt_prompt=RULES+'\n\n'+opt_prompt
+
+            # Adoption instructions live only in a nonempty experience_context.
+            # Empty retrieval adds no reporting demand. Query UUIDs stay in the
+            # audit envelope, not the prompt/cache key, so recovery can replay.
             # Save prompt
             prompt_file = self.artifact_dir / f"round{round_num:03d}_opt_prompt.txt"
             with open(prompt_file, "w") as f:
                 f.write(opt_prompt)
 
+            if self.memory_bridge is not None and self.memory_bridge.config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
+                current_attempt.parent_source = current_kernel
+                current_attempt.timing_reference_source = best_runtime_kernel
             # Generate optimized kernel
             optimized_kernel = self._generate_optimized_kernel(opt_prompt, round_num)
+            if self.memory_bridge is not None and self.memory_bridge.enabled and self.memory_bridge.config.protocol=='quality-v5':
+                from kernel_memory.adoption import report
+                reply=(self.artifact_dir / f"round{round_num:03d}_opt_reply.txt").read_text()
+                current_attempt.memory_decision=report(reply,current_delivery,assembled_prompt=opt_prompt,
+                    worker_local_round_num=round_num,retrieval_error=retrieval_error,parent_source=current_kernel,candidate_available=bool(optimized_kernel))
             if not optimized_kernel:
                 error_feedback = "Kernel generation returned no complete code (empty or incomplete response). Return a complete kernel_function in a python code block."
                 current_attempt.failure_stage = "generation"
@@ -530,6 +590,14 @@ class OptimizationOrchestrator:
                 self._record_attempt(current_attempt)
                 continue
 
+            if current_attempt.parent_source is not None:
+                current_attempt.candidate_source = optimized_kernel
+            # Strict runs must execute the shared semantic gate, not a stale
+            # or self-generated output-only test, before any timing/lesson.
+            if os.environ.get('KERNELAGENT_EVALUATION_PROTOCOL') in ('semantic-v2','semantic-v3'):
+                current_attempt.verification_contract=os.environ['KERNELAGENT_EVALUATION_PROTOCOL']
+                current_attempt.invocation_protocol=os.environ.get('KERNELAGENT_INVOCATION_PROTOCOL','legacy')
+                current_attempt.verification_test_sha256=hashlib.sha256(test_code[0].encode()).hexdigest()
             # Verify and refine
             success, optimized_kernel, verify_error = self._verify_and_refine(
                 optimized_kernel,
@@ -537,6 +605,8 @@ class OptimizationOrchestrator:
                 problem_description,
                 round_num,
             )
+            if current_attempt.parent_source is not None:
+                current_attempt.candidate_source = optimized_kernel
             if not success:
                 error_feedback = (
                     verify_error or "Previous attempt failed correctness check."
@@ -570,6 +640,8 @@ class OptimizationOrchestrator:
                 else 0.0
             )
 
+            if performance_state is not None and new_kernel_metrics:
+                current_attempt.after_state=build_state(new_kernel_metrics["bottleneck"],[],new_kernel_metrics.get("ncu_metrics"),optimized_kernel,primary_source="roofline",normalize=self.memory_bridge.config.protocol in ("quality-v4", "quality-v5"))
             # Complete the attempt with benchmark results
             new_config = extract_triton_config(optimized_kernel)
             config_changes = {}
@@ -840,7 +912,7 @@ class OptimizationOrchestrator:
                 return None, None, ncu_metrics
 
         # Run roofline analysis
-        flat_metrics = next(iter(ncu_metrics.values()), {}) if ncu_metrics else {}
+        flat_metrics = _get_triton_kernel_metrics(ncu_metrics)
         roofline_result = self.bottleneck_analyzer.roofline.analyze(flat_metrics)
 
         # Use pre-computed bottleneck if override is set

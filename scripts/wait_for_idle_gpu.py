@@ -31,7 +31,7 @@ def next_streak(streak, state, max_memory_mib):
 
 
 def wait_for_idle(gpu, timeout_s, confirmations=4, max_memory_mib=512,
-                  read=sample, clock=time.monotonic, sleep=time.sleep):
+                  read=sample, clock=time.monotonic, sleep=time.sleep, on_sample=None):
     deadline = clock() + timeout_s
     streak = 0
     while True:
@@ -42,6 +42,8 @@ def wait_for_idle(gpu, timeout_s, confirmations=4, max_memory_mib=512,
             state = None
             detail = f'query failed: {type(exc).__name__}'
         streak = next_streak(streak, state, max_memory_mib)
+        if on_sample is not None:
+            on_sample(state,streak,confirmations)
         print(f'[GPU {gpu}] {detail}; quiet samples={streak}/{confirmations}', flush=True)
         if streak >= confirmations:
             return

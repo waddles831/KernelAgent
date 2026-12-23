@@ -137,3 +137,26 @@ using the existing `starting_kernel_root` mechanism, with only task57 present in
 that directory. This prevents a pipeline retry from selecting a new candidate.
 The original generation cost and both failed recovery costs remain auditable;
 tasks58 onward use normal generation. No candidate source is hand-edited.
+
+### Task58: alias dependency exposed incomplete harness filtering
+
+Task57 subsequently completed all three optimization rounds. Task58 then hit
+another static false positive: its unused standalone `run_tests` function was
+bound by `test_kernel = run_tests`. The earlier filter treated that binding as
+an executable root and retained the self-test's PyTorch reference computation.
+The name-based repair was incomplete.
+
+The fair-mode scan now follows dependencies from `kernel_function` and all
+module-load executable statements. Unused inert function/class definitions and
+bare-name aliases are omitted from the scan, without relying on test function
+names. Reachable aliases and indirect helpers remain checked. Decorators,
+module-load computations, calls in defaults/annotations/class bases and main
+guards with executable else branches remain conservatively scanned. Executed
+candidate source is unchanged. Tests include alias chains, arbitrary self-test
+names, prohibited reachable reference calls and import-time computation.
+
+Recovery retains the valid O+M− prefix through task57, pins task58 to its first
+saved source, and reruns optimization plus final evaluation with the same three
+rounds and budgets. Evidence lives in the stopped batch's
+`task58_verifier_repair`, including an audit through the actual optimizer
+verification entry point and a static scan of the existing primary candidates.

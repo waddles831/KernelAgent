@@ -116,6 +116,7 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
         except ImportError:
             pass
     env = os.environ.copy()
+    for key in ('KERNELAGENT_RUN_DIR','KERNELAGENT_MEMORY_NAMESPACE_ID'):env.pop(key,None)
     secret = env.get(config.api_key_env)
     if not secret:
         raise ValueError(
@@ -130,7 +131,16 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
         env["OPENAI_BASE_URL"] = config.api_base_url
     env["OPENAI_MODEL"] = config.model
     env["CUDA_VISIBLE_DEVICES"] = str(config.gpu_id)
+    env['KERNELAGENT_EVALUATION_PROTOCOL'] = config.evaluation_protocol
+    env['KERNELAGENT_INVOCATION_PROTOCOL'] = config.invocation_protocol
+    env['KERNELAGENT_PROFILE_PROTOCOL'] = 'launch-attribution-v1' if config.memory_protocol=='quality-v5' else 'legacy'
+    from utils.timeout_contract import ENV_KEYS,environment,effective
+    for key in ENV_KEYS:env.pop(key,None)
+    env.update(environment(config))
+    env['KERNELAGENT_REQUEST_RETRY_POLICY'] = effective(config)['llm_retry_policy']
+    env['KERNELAGENT_NUM_CORRECT_TRIALS'] = str(config.num_correct_trials)
     env['KERNELAGENT_BENCHMARK_CACHE_POLICY'] = config.benchmark_cache_policy
+    env['KERNELAGENT_MEMORY_PROTOCOL'] = config.memory_protocol if config.memory_mode != 'off' else 'v1'
     # Explicit config gates keep running legacy batches on their old protocol.
     for key in ('KERNELAGENT_FAIR_COMPARISON', 'KERNELAGENT_RESPONSE_CACHE_DIR',
                 'KERNELAGENT_RESPONSE_CACHE_EVENTS', 'KERNELAGENT_TEST_TIMEOUT_S', 'KERNELAGENT_LLM_TIMEOUT_S',
@@ -374,6 +384,15 @@ def _compat_from_evaluation(
 def _child_memory_payload(memory_config) -> dict[str, Any]:
     return {
         "mode": memory_config.normalized_mode(),
+        "protocol": memory_config.protocol,
+        "distillation_protocol": memory_config.extra.get('distillation_protocol', 'off'),
+        "hypothesis_delivery": memory_config.extra.get('hypothesis_delivery', True),
+        "semantic_selection_protocol": memory_config.extra.get('semantic_selection_protocol', 'off'),
+        "semantic_model": memory_config.extra.get('model'),
+        "semantic_api_base_url": memory_config.extra.get('api_base_url'),
+        "semantic_api_key_env": memory_config.extra.get('api_key_env'),
+        "namespace_id":memory_config.namespace_id,
+        "retrieval_policy":memory_config.retrieval_policy, "retrieval_seed":memory_config.retrieval_seed,
         "store_dir": str(memory_config.retrieval_dir()),
         "snapshot_dir": (
             str(memory_config.resolved_snapshot_dir())
@@ -409,6 +428,8 @@ def _ingest_task_memory(
     """
     _, collector, extract_task_features, _ = _memory_enabled_helpers()
     task_features = extract_task_features(task_path)
+    if memory_config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
+        task_features = json.loads(Path(result_dict["artifacts"]["memory_config"]).read_text())["task_features"]
 
     evidence_dir = (
         (optimization_metadata or {}).get("memory", {}).get("evidence_dir")
@@ -480,14 +501,38 @@ def _ingest_task_memory(
         memory_mode_used=memory_config.normalized_mode(),
     )
 
+    if memory_config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
+        from kernel_memory.quality import enrich_records
+        task_record, attempt_records = enrich_records(task_record, attempt_records, result_dict,
+            raw_evidence if evidence_dir else [])
     write_store.append_task_results([task_record])
     if attempt_records:
         write_store.append_attempts(attempt_records)
     if retrieval_records:
         write_store.append_retrievals(retrieval_records)
+    if memory_config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
+        from kernel_memory.quality import consolidate
+        consolidate(write_store)
+
+    distillation_info = None
+    if memory_config.extra.get('distillation_protocol', 'off') != 'off':
+        from kernel_memory.online_distillation import consolidate_task, provider_call
+        options = memory_config.extra
+        distilled = consolidate_task(write_store, task_id, provider_call(
+            model=options['model'], api_key_env=options['api_key_env'],
+            base_url=options['api_base_url'],
+            events_path=write_store.directory.parent / 'llm_distillation_events.jsonl',
+            cache_dir=options.get('response_cache_dir'),
+            phase='memory_distillation_facts_v1' if options['distillation_protocol']=='mechanism-facts-v1' else 'memory_distillation'),
+            protocol=options['distillation_protocol'])
+        distillation_info = {'protocol': options['distillation_protocol'],
+                             'status': distilled['status'],
+                             'input_sha256': distilled['input_sha256'],
+                             'hypotheses': len(distilled['hypotheses'])}
 
     return {
         "mode": memory_config.normalized_mode(),
+        "distillation": distillation_info,
         "memory_version_used": memory_version_used,
         "memory_versions_used": memory_versions,
         "attempt_records": len(attempt_records),
@@ -510,6 +555,16 @@ def run_experiment(
     env = _prepare_environment(config)
 
     run_id = config.experiment_name
+    run_dir = config.resolved_output_root() / config.experiment_name
+    run_dir.mkdir(parents=True, exist_ok=False)
+    (run_dir / "kernels").mkdir()
+    (run_dir / "logs").mkdir()
+    memory_allocation=None
+    if config.memory_mode.strip().lower()!='off':
+        from kernel_memory.ownership import initialize_run_memory
+        memory_allocation=initialize_run_memory(config,run_dir)
+        env['KERNELAGENT_RUN_DIR']=str(run_dir.resolve())
+        env['KERNELAGENT_MEMORY_NAMESPACE_ID']=config.memory_namespace_id
     memory_config = config.memory_config()
     write_store = None
     retrieval_store = None
@@ -518,15 +573,17 @@ def run_experiment(
         memory_integration, _, _, MemoryStore = _memory_enabled_helpers()
         memory_build_compatibility = memory_integration.build_compatibility
         if memory_config.write_enabled():
-            write_store = MemoryStore(memory_config.write_dir(), read_only=False)
+            write_store = MemoryStore(memory_config.write_dir(), read_only=False,namespace_id=memory_config.namespace_id)
         if memory_config.retrieval_enabled():
-            retrieval_store = MemoryStore(memory_config.retrieval_dir(), read_only=True)
-
-    run_dir = config.resolved_output_root() / config.experiment_name
-    run_dir.mkdir(parents=True, exist_ok=False)
-    (run_dir / "kernels").mkdir()
-    (run_dir / "logs").mkdir()
+            retrieval_store = MemoryStore(memory_config.retrieval_dir(), read_only=True,namespace_id=memory_config.namespace_id)
     config_record = config.public_dict()
+    config_record['memory_allocation']=memory_allocation
+    from utils.timeout_contract import effective
+    config_record['effective_timeouts']=effective(config)
+    (run_dir/'effective_timeouts.json').write_text(json.dumps(config_record['effective_timeouts'],indent=2)+'\n')
+    from utils.protocol_contract import effective as effective_protocols,prefix_identity
+    config_record['effective_protocols']=effective_protocols(config)
+    (run_dir/'effective_protocols.json').write_text(json.dumps(config_record['effective_protocols'],indent=2)+'\n')
     config_record["selected_task_ids"] = [
         int(path.name.split("_", 1)[0]) for path in task_paths
     ]
@@ -571,7 +628,8 @@ def run_experiment(
     results_path = run_dir / "task_results.jsonl"
     from .resume_prefix import seed_prefix
     inherited_ids = seed_prefix(config.resume_prefix_dir, run_dir,
-        [int(path.name.split('_', 1)[0]) for path in task_paths])
+        [int(path.name.split('_', 1)[0]) for path in task_paths],
+        required_protocols=prefix_identity(config) if config.evaluation_protocol=='semantic-v3' else None)
     for task_path in task_paths:
         task_id = int(task_path.name.split("_", 1)[0])
         if task_id in inherited_ids:
@@ -587,13 +645,32 @@ def run_experiment(
         modelnew_path = task_artifacts / "ModelNew.py"
         evaluation_path = task_artifacts / "kernelagent_benchmark_result.json"
 
+        started = time.perf_counter()
         child_memory_path: Path | None = None
         generation_retrievals_path: Path | None = None
         if memory_config is not None:
             child_memory_path = task_artifacts / "memory_config.json"
+            child_payload = _child_memory_payload(memory_config)
+            if memory_config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
+                from kernel_memory.features import extract_task_features
+                from kernel_memory.quality import enrich_features
+                runtime_path = task_artifacts / "task_runtime.json"
+                probe_env = dict(env, CUDA_VISIBLE_DEVICES="")
+                code, timed_out = _run_child([sys.executable, "-m", "kernel_memory.runtime",
+                    "--problem", str(task_path), "--output", str(runtime_path),
+                    "--seed", str(config.random_seed)], cwd=REPO_ROOT, env=probe_env,
+                    log_path=task_logs / "memory_runtime.log", timeout_s=60)
+                if code != 0 or timed_out:
+                    raise RuntimeError(f"Memory runtime metadata probe failed on task {task_id}")
+                runtime = _read_json(runtime_path)
+                child_payload["task_features"] = enrich_features(
+                    extract_task_features(task_path), task_path.read_text(), runtime, protocol=memory_config.protocol)
+            if config.evaluation_protocol in ('semantic-v2','semantic-v3'):
+                child_payload.setdefault('task_features',{})['verification_contract']=config.evaluation_protocol
+            child_payload.setdefault('task_features',{})['invocation_protocol']=config.invocation_protocol
             child_memory_path.write_text(
                 json.dumps(
-                    _child_memory_payload(memory_config),
+                    child_payload,
                     indent=2,
                     ensure_ascii=False,
                 )
@@ -604,7 +681,6 @@ def run_experiment(
                 task_artifacts / "generation_memory_retrievals.jsonl"
             )
 
-        started = time.perf_counter()
         generation_timed_out = False
         optimization_timed_out = False
         evaluation_timed_out = False
@@ -633,6 +709,20 @@ def run_experiment(
                 f"Reused starting kernel: {reused_start_kernel}\n",
                 encoding="utf-8",
             )
+            if config.evaluation_protocol in ('semantic-v2','semantic-v3'):
+                from kernelbench_runner.project_test import build_kernelagent_test_from_path
+                validation_dir=task_artifacts/'reused_start_validation'
+                validation_dir.mkdir()
+                shutil.copy2(kernel_path,validation_dir/'kernel.py')
+                test_path=validation_dir/'contract_test.py'
+                test_path.write_text(build_kernelagent_test_from_path(task_path,seed=config.random_seed,evaluation_protocol=config.evaluation_protocol,num_correct_trials=config.num_correct_trials,invocation_protocol=config.invocation_protocol))
+                generation_code,generation_timed_out=_run_child(
+                    [sys.executable,str(test_path)],cwd=validation_dir,env=env,
+                    log_path=task_logs/'reused_start_validation.log',timeout_s=config.agent_test_timeout_s)
+                agent_metadata['success']=generation_code==0 and not generation_timed_out
+                agent_metadata['verification_contract']=config.evaluation_protocol
+                if not agent_metadata['success']:
+                    agent_metadata['error']='Saved starting candidate failed semantic-v2; no replacement selected'
         else:
             generation_command = [
                 sys.executable,
@@ -762,7 +852,7 @@ def run_experiment(
                 kernel_source = kernel_path.read_text(encoding="utf-8")
                 reference_source = task_path.read_text(encoding="utf-8")
                 modelnew_source = wrap_kernel_as_modelnew(
-                    reference_source, kernel_source
+                    reference_source, kernel_source, invocation_protocol=config.invocation_protocol
                 )
                 modelnew_path.write_text(modelnew_source, encoding="utf-8")
             except Exception as exc:
@@ -791,6 +881,8 @@ def run_experiment(
                 str(config.gpu_id),
                 "--allow-tf32",
                 str(int(config.correctness_allow_tf32)),
+                "--evaluation-protocol",
+                config.evaluation_protocol,
                 "--benchmark-cache-policy",
                 config.benchmark_cache_policy,
             ]
@@ -804,6 +896,13 @@ def run_experiment(
                 timeout_s=config.evaluation_timeout_s,
             )
             evaluation = _read_json(evaluation_path)
+            if evaluation_timed_out and evaluation:
+                from .completion import completed_evaluation
+                if completed_evaluation(evaluation,config,task_path,modelnew_path):
+                    evaluation.setdefault('metadata',{})['process_cleanup_timeout']={'accepted_complete_payload':True,'outer_limit_s':config.evaluation_timeout_s}
+                    evaluation_timed_out=False
+                    evaluation_code=0
+
             if evaluation_code not in (0, None) and not evaluation:
                 evaluation = {
                     "error": f"KernelAgent benchmark exited with status {evaluation_code}"
@@ -966,6 +1065,9 @@ def run_experiment(
             f"[{task_id}] {task_name}: {status}"
             + (f" ({speedup:.3f}x)" if speedup is not None else "")
         )
+
+        if config.memory_distillation_protocol != 'off' and result.metadata.get('memory', {}).get('error'):
+            raise RuntimeError(f'Distillation treatment failed on task {task_id}; evidence retained for inspection')
 
         if config.fair_comparison and agent_metadata.get('infrastructure_error'):
             raise RuntimeError(f"LLM infrastructure failure on task {task_id}: {agent_metadata.get('error')}")

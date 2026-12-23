@@ -172,7 +172,8 @@ class OptimizationWorker:
                 self.memory_bridge = MemoryBridge(
                     memory_config, logger=logging.getLogger(f"opt_worker_{worker_id}")
                 )
-            except Exception as exc:  # never let memory break optimization
+            except Exception as exc:  # strict runtime ownership must never silently degrade M+ to M-
+                if memory_config.get('namespace_id') or memory_config.get('protocol')=='quality-v5':raise
                 logging.getLogger(f"opt_worker_{worker_id}").warning(
                     f"memory bridge disabled: {exc}"
                 )

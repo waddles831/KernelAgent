@@ -28,6 +28,14 @@ import subprocess
 import sys
 import tempfile
 
+SEMANTIC_RULES = (
+    'semantic-v2: preserve reference output structure, shape, dtype and device; '
+    'do not mutate inputs or model parameters/buffers; preserve reference output aliasing '
+    '(an out-of-place reference requires independent output). None is not an output tensor. '
+    'Verification also probes signed activation values and nontrivial model state at the original shapes. '
+    'Tolerance remains rtol=atol=1e-3. Valid fast paths must satisfy the same interface.'
+)
+
 _DEFAULT_RTOL = 1e-3
 _DEFAULT_ATOL = 1e-3
 
@@ -193,14 +201,33 @@ if __name__ == "__main__":
 '''
 
 
+_SEMANTIC_TEMPLATE = "import sys\nimport types\nfrom pathlib import Path\nsys.path.insert(0, {repo_root!r})\nimport torch\nfrom kernelbench_runner.semantic_contract import validate_case,cases_for\nfrom kernelbench_runner.adapter import bind_kernel_to_model\n\n_PROBLEM_SRC={problem_src!r}\n_SEED={seed!r}\n_RTOL={rtol!r}\n_ATOL={atol!r}\n\ndef main():\n    if not torch.cuda.is_available():\n        print('FAIL: CUDA unavailable');return 1\n    from kernel import kernel_function\n    if __import__('os').environ.get('KERNELAGENT_FAIR_COMPARISON')=='1':\n        from kernelbench_runner.fairness import check_candidate_file\n        check_candidate_file('kernel.py')\n    from kernelbench_runner.evaluate_one import _seed_all,_args_list,_to_device\n    namespace={{}};exec(compile(_PROBLEM_SRC,'problem.py','exec'),namespace)\n    device=torch.device('cuda')\n    torch.backends.cudnn.allow_tf32=False;torch.backends.cuda.matmul.allow_tf32=False\n    _seed_all(_SEED,torch)\n    init=[_to_device(x,device=device,torch=torch) for x in _args_list(namespace.get('get_init_inputs',lambda:[])())]\n    _seed_all(_SEED,torch)\n    model=namespace['Model'](*init).to(device=device,dtype=torch.float32).eval()\n    candidate=bind_kernel_to_model(kernel_function,model)\n    def inputs():return [_to_device(x,device=device,torch=torch) for x in _args_list(namespace['get_inputs']())]\n    results=[]\n    for trial,case in enumerate(cases_for(_PROBLEM_SRC,model,{num_trials!r})):\n        r=validate_case(model,candidate,inputs,device=device,seed=_SEED+17171*(trial+1),case=case,rtol=_RTOL,atol=_ATOL)\n        results.append(r)\n        if not r['passed']:\n            print('FAIL: semantic-v2 '+str(r));return 1\n    print('PASS: semantic-v2 '+str([r['case'] for r in results]));return 0\n\nif __name__=='__main__':sys.exit(main())\n"
+
+
 def build_kernelagent_test_source(
     problem_source: str,
     *,
     seed: int = 42,
     rtol: float = _DEFAULT_RTOL,
     atol: float = _DEFAULT_ATOL,
+    evaluation_protocol: str | None = None,
+    num_correct_trials: int | None = None,
+    invocation_protocol: str | None = None,
 ) -> str:
     """Return a standalone project-contract test for the given problem source."""
+    protocol=evaluation_protocol or os.environ.get('KERNELAGENT_EVALUATION_PROTOCOL','legacy')
+    if protocol not in ('legacy','semantic-v2','semantic-v3'):raise ValueError('Unknown evaluation protocol')
+    if protocol in ('semantic-v2','semantic-v3'):
+        invocation=invocation_protocol or os.environ.get('KERNELAGENT_INVOCATION_PROTOCOL','legacy')
+        from .invocation import RULES
+        template=_SEMANTIC_TEMPLATE
+        if protocol=='semantic-v3':
+            from .semantic_v3 import RULES as V3_RULES
+            template=template.replace("kernelbench_runner.semantic_contract", "kernelbench_runner.semantic_v3").replace("semantic-v2", "semantic-v3")
+        if invocation=='explicit-state-v1':
+            template=template.replace('candidate=bind_kernel_to_model(kernel_function,model)',"candidate=bind_kernel_to_model(kernel_function,model,invocation_protocol='explicit-state-v1')")
+            template=template.replace('    from kernel import kernel_function',"    from kernelbench_runner.invocation import validate_source\n    validate_source(Path('kernel.py').read_text())\n    from kernel import kernel_function")
+        return '# '+(V3_RULES+' '+SEMANTIC_RULES if protocol=='semantic-v3' else SEMANTIC_RULES)+'\n'+('# '+RULES+'\n' if invocation=='explicit-state-v1' else '')+template.format(repo_root=str(Path(__file__).resolve().parents[1]),problem_src=problem_source,seed=seed,rtol=rtol,atol=atol,num_trials=num_correct_trials if num_correct_trials is not None else int(os.environ.get('KERNELAGENT_NUM_CORRECT_TRIALS','5')))
     return _TEMPLATE.format(
         problem_src=problem_source, seed=seed, rtol=rtol, atol=atol
     )
@@ -212,9 +239,12 @@ def build_kernelagent_test_from_path(
     seed: int = 42,
     rtol: float = _DEFAULT_RTOL,
     atol: float = _DEFAULT_ATOL,
+    evaluation_protocol: str | None = None,
+    num_correct_trials: int | None = None,
+    invocation_protocol: str | None = None,
 ) -> str:
     source = Path(problem_path).read_text(encoding="utf-8")
-    return build_kernelagent_test_source(source, seed=seed, rtol=rtol, atol=atol)
+    return build_kernelagent_test_source(source, seed=seed, rtol=rtol, atol=atol,evaluation_protocol=evaluation_protocol,num_correct_trials=num_correct_trials,invocation_protocol=invocation_protocol)
 
 
 def run_contract_test(

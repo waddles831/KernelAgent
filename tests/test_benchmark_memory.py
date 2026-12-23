@@ -40,3 +40,18 @@ def test_legacy_does_not_allocate_or_require_a_gpu():
     with pytest.raises(ValueError):
         with benchmark_cache_scope('unknown'):
             pass
+
+
+def test_correctness_cache_boundary_preserves_live_allocations():
+    from kernelbench_runner.benchmark_memory import release_correctness_cache
+    events=[]
+    class Cuda:
+        reserved=9
+        def synchronize(self):events.append('sync')
+        def memory_allocated(self):return 1
+        def memory_reserved(self):return self.reserved
+        def empty_cache(self):events.append('release');self.reserved=1
+    state=release_correctness_cache(Cuda())
+    assert events==['sync','release']
+    assert state['before']=={'allocated':1,'reserved':9}
+    assert state['after']=={'allocated':1,'reserved':1}

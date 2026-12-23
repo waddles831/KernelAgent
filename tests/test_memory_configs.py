@@ -22,6 +22,9 @@ _EVAL_TASKS = {1, 40, 88}
 def test_memory_configs_parse_and_validate(path: Path):
     assert path.exists()
     config = RunnerConfig.from_json(path)
+    if config.memory_mode=='frozen':
+        with pytest.raises(ValueError,match='initially empty'):config.validate()
+        return  # Archived snapshot experiments are inspectable, no longer runnable.
     config.validate()
     if "continual_retest" in path.name:
         assert config.memory_mode == "continual"

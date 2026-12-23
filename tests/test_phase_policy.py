@@ -122,3 +122,50 @@ def test_runner_pins_phase_policy_and_does_not_leak_it_to_legacy(monkeypatch,tmp
     config.fair_comparison=False
     env=_prepare_environment(config)
     assert 'KERNELAGENT_LLM_POLICY' not in env and 'KERNELAGENT_LLM_EVENTS' not in env
+
+
+def test_transport_trace_records_attempts_without_changing_budgets_or_logging_content(monkeypatch,tmp_path):
+    import openai,httpx
+    events=tmp_path/'events.jsonl';monkeypatch.setenv('KERNELAGENT_LLM_EVENTS',str(events))
+    options={}
+    class FakeClient:
+        def __init__(self,**kwargs):
+            options.update(kwargs);self._client=SimpleNamespace(event_hooks={})
+            self.chat=SimpleNamespace(completions=SimpleNamespace(create=self.create))
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+        async def create(self,**params):
+            for status in [500,200]:
+                request=httpx.Request('POST','https://api.deepseek.com/chat/completions',headers={'Authorization':'secret-key'},json=params)
+                for hook in self._client.event_hooks['request']:await hook(request)
+                response=httpx.Response(status,request=request)
+                for hook in self._client.event_hooks['response']:await hook(response)
+            return 'unchanged-result'
+    monkeypatch.setattr(openai,'AsyncOpenAI',FakeClient)
+    sync=SimpleNamespace(api_key='secret-key',base_url='https://api.deepseek.com')
+    assert phase_policy.create_completion(sync,{'messages':['secret-prompt']},240)=='unchanged-result'
+    assert options['timeout'].read==240 and options['timeout'].connect==15
+    assert options['max_retries']==1
+    data=(tmp_path/'events_transport.jsonl').read_text()
+    assert 'secret-key' not in data and 'secret-prompt' not in data
+    rs=[json.loads(l) for l in data.splitlines()]
+    assert [r['attempt'] for r in rs if r['stage']=='http_request_started']==[1,2]
+    assert [r['status_code'] for r in rs if r['stage']=='http_response_headers']==[500,200]
+    assert rs[-1]['stage']=='completion_finished' and rs[-1]['deadline_s']==240
+    assert len({r['call_id'] for r in rs})==1
+    assert not events.exists()  # Transport traces do not inflate logical request counts.
+
+
+def test_phase_v2_changes_deadlines_only_and_preserves_v1(monkeypatch):
+    monkeypatch.setenv('KERNELAGENT_LLM_POLICY','phase-v1')
+    old={p:phase_policy.profile(p) for p in phase_policy.PROFILES}
+    monkeypatch.setenv('KERNELAGENT_LLM_POLICY','phase-v2')
+    assert phase_policy.enabled('https://api.deepseek.com')
+    for p,settings in old.items():
+        new=phase_policy.profile(p)
+        assert new['max_tokens']==settings['max_tokens'] and new['reasoning_effort']==settings['reasoning_effort']
+    assert phase_policy.profile('generation')['deadline_s']==600
+    assert phase_policy.profile('optimization')['deadline_s']==600
+    assert phase_policy.profile('refinement')['deadline_s']==360
+    monkeypatch.setenv('KERNELAGENT_LLM_POLICY','phase-v1')
+    assert phase_policy.profile('optimization')['deadline_s']==240

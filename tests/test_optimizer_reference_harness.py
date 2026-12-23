@@ -1,4 +1,3 @@
-import ast
 from triton_kernel_agent.worker import VerificationWorker, without_unused_reference_harness
 
 HARNESS = '''
@@ -47,8 +46,24 @@ def test_import_time_harness_side_effects_remain_prohibited(monkeypatch):
 def test_run_tests_harness_does_not_keep_reference_alive(monkeypatch):
     source = HARNESS.replace('test_kernel', 'run_tests') + '\ndef kernel_function(x): return x\n'
     assert scan(source, monkeypatch) is None
-    assert scan(source + '\ndef helper(x): return run_tests()', monkeypatch)
+    assert scan(source.replace('return x', 'return helper(x)') + '\ndef helper(x): return run_tests()', monkeypatch)
 
 def test_main_guard_else_is_not_discarded(monkeypatch):
     source = 'import torch\ndef kernel_function(x): return x\nif __name__ == "__main__":\n    pass\nelse:\n    torch.relu(torch.ones(1))\n'
     assert scan(source, monkeypatch)
+
+
+def test_unused_alias_and_arbitrary_test_name(monkeypatch):
+    source = HARNESS.replace('test_kernel', 'custom_self_check')
+    source += '\ntest_kernel = custom_self_check\nother_alias = test_kernel\ndef kernel_function(x): return x\n'
+    assert scan(source, monkeypatch) is None
+    for target in ('test_kernel', 'other_alias', 'custom_self_check'):
+        assert scan(source.replace('return x', 'return ' + target + '()'), monkeypatch)
+
+
+def test_import_time_annotations_and_class_bases_stay_checked(monkeypatch):
+    for definition in (
+        'def arbitrary(x: torch.relu(torch.ones(1))): pass',
+        'class Arbitrary(torch.relu(torch.ones(1))): pass',
+    ):
+        assert scan('import torch\n' + definition + '\ndef kernel_function(x): return x', monkeypatch)

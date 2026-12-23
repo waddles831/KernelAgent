@@ -82,7 +82,9 @@ def _parser() -> argparse.ArgumentParser:
         "response_cache_dir": ("--response-cache-dir", str),
     }
     for field_name, (flag, field_type) in overrides.items():
-        parser.add_argument(flag, dest=field_name, type=field_type)
+        help_text=('Legacy path hint only; runtime always allocates <run_dir>/memory' if field_name=='memory_dir' else
+                   'Historical analysis only; external runtime snapshots are not accepted' if field_name=='memory_snapshot_dir' else None)
+        parser.add_argument(flag, dest=field_name, type=field_type,help=help_text)
     parser.add_argument('--fair-comparison', action=argparse.BooleanOptionalAction,
                         default=None)
     parser.add_argument(
@@ -133,6 +135,7 @@ def _parser() -> argparse.ArgumentParser:
         dest="gpu_arch",
         help="Target GPU architecture for the generated kernel (repeatable)",
     )
+    parser.add_argument('--evaluation-protocol',choices=['legacy','semantic-v2','semantic-v3'],default=None)
     return parser
 
 

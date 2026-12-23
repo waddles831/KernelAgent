@@ -202,6 +202,12 @@ lacks `CAP_SYS_ADMIN` / `nvidia-caps` device access and the host driver has
 `NVreg_RestrictProfilingToAdminUsers=0`). Until then `--optimize` degrades to a
 no-op and the original kernel is used.
 
+New memory treatment: [quality-v4 source-grounded memory and semantic gates](memory_semantics_v4.md),
+built on [quality-v3 state-conditioned retrieval](memory_state_v3.md),
+built on [quality-v2 evidence enrichment](memory_quality_v2.md).
+It preserves valid M− controls and restarts only M+ arms from independent empty
+stores after CPU and real-GPU evidence checks.
+
 ## Cross-task memory (`--memory-mode`) — implemented, default OFF
 
 `kernel_memory/` stores versioned, local, newline-delimited JSON experience.

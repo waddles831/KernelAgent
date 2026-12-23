@@ -38,3 +38,16 @@ def test_prefix_rejects_nonprefix_and_conflicting_artifact(tmp_path):
 
 def test_missing_prefix_is_a_noop(tmp_path):
     assert seed_prefix(None,tmp_path,[1,2])==set()
+
+
+def test_versioned_prefix_cannot_relabel_old_protocol(tmp_path):
+    source=make_prefix(tmp_path,[1]);dest=tmp_path/'new';dest.mkdir()
+    identity={'evaluation_protocol':'semantic-v3','memory_protocol':'quality-v5'}
+    with pytest.raises(ValueError,match='Missing prefix protocol'):
+        seed_prefix(source,dest,[1],required_protocols=identity)
+    (source/'prefix_protocols.json').write_text(json.dumps(dict(identity,evaluation_protocol='semantic-v2')))
+    with pytest.raises(ValueError,match='protocol mismatch'):
+        seed_prefix(source,dest,[1],required_protocols=identity)
+    assert not (dest/'task_results.jsonl').exists()
+    (source/'prefix_protocols.json').write_text(json.dumps(identity))
+    assert seed_prefix(source,dest,[1],required_protocols=identity)=={1}

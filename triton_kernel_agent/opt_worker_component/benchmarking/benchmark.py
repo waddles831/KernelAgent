@@ -61,7 +61,11 @@ class BenchmarkLockManager:
     def __enter__(self):
         """Acquire the benchmarking lock."""
         self.logger.info(f"⏳ Waiting for benchmark lock (worker {self.worker_id})...")
-        self.lock.acquire()
+        timeout=os.environ.get('KERNELAGENT_OPTIMIZATION_LOCK_TIMEOUT_S')
+        if timeout is None:
+            self.lock.acquire()
+        elif not self.lock.acquire(timeout=float(timeout)):
+            raise TimeoutError(f'Benchmark GPU lock wait exceeded {timeout}s')
         self.logger.info(f"🔓 Acquired benchmark lock (worker {self.worker_id})")
         return self
 
@@ -135,6 +139,8 @@ class Benchmark:
         try:
             with self.lock_manager:
                 results_json = self.artifacts_dir / "benchmark_results.json"
+                # A failed child must never inherit a previous call's result.
+                results_json.unlink(missing_ok=True)
                 benchmark_script = Path(__file__).parent / "kernel_subprocess.py"
 
                 # Use KERNEL_PROFILER_PYTHON (the PAR bootstrap) when set, like
@@ -167,20 +173,32 @@ class Benchmark:
                 # contaminated by sibling workers' artifacts.
                 env = {**os.environ, "TRITON_CACHE_DIR": str(ptx_cache_dir)}
 
+                effective_timeout=float(os.environ.get('KERNELAGENT_OPTIMIZATION_BENCHMARK_TIMEOUT_S',os.environ.get('KERNELAGENT_TEST_TIMEOUT_S','300')))
+                (self.artifacts_dir/'benchmark_timeout_contract.json').write_text(json.dumps({'timeout_s':effective_timeout,'source':'optimizer subprocess environment'}))
                 result = subprocess.run(
                     cmd,
                     capture_output=True,
                     text=True,
-                    timeout=300,
+                    timeout=float(os.environ.get('KERNELAGENT_OPTIMIZATION_BENCHMARK_TIMEOUT_S',os.environ.get('KERNELAGENT_TEST_TIMEOUT_S', '300'))),
                     env=env,
                 )
 
                 if result.returncode != 0:
+                    structured_error = None
+                    if results_json.exists():
+                        try:
+                            structured_error = json.loads(results_json.read_text()).get('kernels', {}).get(kernel_file.stem, {}).get('error')
+                        except (ValueError,OSError):
+                            pass
                     error_msg = (
-                        result.stderr.strip()
+                        structured_error
                         or result.stdout.strip()
+                        or result.stderr.strip()
                         or "Unknown error"
                     )
+                    (self.artifacts_dir / f'{kernel_file.stem}_benchmark_failure.json').write_text(json.dumps({
+                        'returncode':result.returncode,'error':error_msg,
+                        'stdout':result.stdout,'stderr':result.stderr},indent=2))
                     self.logger.error(f"Kernel benchmark failed: {error_msg}")
                     return {"time_ms": float("inf"), "speedup": 0.0, "ptx_hash": None}
 

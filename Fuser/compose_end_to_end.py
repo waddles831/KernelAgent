@@ -340,6 +340,7 @@ def compose(
     verify: bool = False,
     max_iters: int = 5,
     target_platform: str = "cuda",
+    test_timeout_s: float | None = None,
 ) -> dict[str, Any]:
     if get_model_provider is None:
         raise SystemExit(
@@ -423,7 +424,7 @@ def compose(
             rr = run_candidate(
                 artifacts_code_path=attempts_dir / f"attempt_{i}.py",
                 run_root=out_dir / "runs",
-                timeout_s=2400,
+                timeout_s=(test_timeout_s if test_timeout_s is not None else float(__import__('os').environ.get('KERNELAGENT_TEST_TIMEOUT_S','2400'))),
                 isolated=False,
                 deny_network=False,
             )

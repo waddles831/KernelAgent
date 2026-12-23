@@ -28,6 +28,8 @@ import math
 import os
 import shutil
 import subprocess
+import signal
+import time
 import sys
 from enum import Enum
 from pathlib import Path
@@ -85,6 +87,22 @@ class MetricSelectionPolicy(Enum):
     MAX_CYCLES = "max_cycles"
 
 
+def _run_ncu_command(cmd, *, cwd, env, timeout):
+    """Own the complete NCU process group so timed-out GPU work cannot linger."""
+    process = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = process.communicate()
+        raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+    return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+
+
 def profile_triton_kernel(
     benchmark_script: Path,
     workdir: Path,
@@ -95,6 +113,7 @@ def profile_triton_kernel(
     launch_skip: int = 10,
     timeout: int = 360,
     use_sudo: bool = False,
+    capture_range: bool = False,
 ) -> Path:
     """
     Profile a Triton kernel using NCU.
@@ -178,9 +197,9 @@ def profile_triton_kernel(
             "--kernel-name-base=demangled",
             "--target-processes=all",
             "--replay-mode=kernel",
-            "--profile-from-start=on",
+            "--profile-from-start=off" if capture_range else "--profile-from-start=on",
             f"--log-file={str(csv_path)}",
-            f"--metrics={METRICS}",
+            f"--metrics={METRICS + (',gpu__time_duration.sum' if capture_range else '')}",
             f"--launch-skip={launch_skip}",
             f"--launch-count={launch_count}",
             python_executable,
@@ -188,6 +207,10 @@ def profile_triton_kernel(
         ]
     )
 
+    if capture_range:
+        # Omitting --launch-count captures the entire explicit range. NCU 2023
+        # rejects a literal zero rather than treating it as unlimited.
+        cmd.remove(f"--launch-count={launch_count}")
     print("[NCU] Running profiling...")
     print(f"[NCU] Benchmark: {benchmark_script.name}")
     print(f"[NCU] Output: {csv_path}")
@@ -195,16 +218,14 @@ def profile_triton_kernel(
     print(f"[NCU] Command: {' '.join(cmd[:10])}... (truncated)")
 
     try:
-        result = subprocess.run(
-            cmd,
-            cwd=str(workdir),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        result = _run_ncu_command(cmd, cwd=str(workdir), env=env, timeout=timeout)
 
+        # Preserve complete diagnostics; the traceback tail contains the actual
+        # exception, while the first 500 characters often only show wrapper frames.
+        diagnostic_base = csv_path.with_name(csv_path.stem + f"_{time.time_ns()}")
         if result.returncode != 0:
+            diagnostic_base.with_suffix('.stdout.txt').write_text(result.stdout or '')
+            diagnostic_base.with_suffix('.stderr.txt').write_text(result.stderr or '')
             error_msg = result.stderr or result.stdout
 
             # Check for common permission errors
@@ -226,11 +247,11 @@ def profile_triton_kernel(
                     f"  1. Rerun with use_sudo=True\n"
                     f"  2. Set environment variable: KERNELAGENT_NCU_USE_SUDO=1\n"
                     f"  3. Configure driver permissions: "
-                    f"Original error:\n{error_msg[:500]}"
+                    f"Original error:\n{error_msg[-4000:]}\nFull diagnostics: {diagnostic_base}"
                 )
 
             raise RuntimeError(
-                f"NCU profiling failed with return code {result.returncode}:\n{error_msg[:500]}"
+                f"NCU profiling failed with return code {result.returncode}:\n{error_msg[-4000:]}\nFull diagnostics: {diagnostic_base}"
             )
 
         if not csv_path.exists():
@@ -247,8 +268,11 @@ def profile_triton_kernel(
         print(f"[NCU] ✓ CSV written: {csv_path} ({csv_size} bytes)")
         return csv_path
 
-    except subprocess.TimeoutExpired:
-        raise  # Let caller handle timeout directly
+    except subprocess.TimeoutExpired as exc:
+        diagnostic_base = csv_path.with_name(csv_path.stem + f"_{time.time_ns()}_timeout")
+        diagnostic_base.with_suffix('.stdout.txt').write_text(exc.stdout or '')
+        diagnostic_base.with_suffix('.stderr.txt').write_text(exc.stderr or '')
+        raise  # The complete process group has already been terminated.
     except RuntimeError:
         raise
     except Exception as e:

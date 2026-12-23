@@ -129,5 +129,8 @@ Guidance for this round:
 Output complete optimized kernel code in ```python blocks.
 Include only: imports, Triton kernel (@triton.jit), wrapper function (kernel_function).
 No testing code, benchmarks, or explanatory comments.
+{% if experience_context and 'MEMORY_DECISION_JSON' in experience_context %}
+Exception: include exactly one MEMORY_DECISION_JSON comment inside the Python code as required by the current cross-task evidence block. This structured adoption report is required metadata.
+{% endif %}
 
 Generate the complete optimized kernel implementation:

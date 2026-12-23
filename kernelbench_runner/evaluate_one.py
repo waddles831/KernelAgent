@@ -254,7 +254,11 @@ def main() -> int:
         default=0,
         help="Allow TF32 for the reference/benchmark (0 pins deterministic FP32)",
     )
+    parser.add_argument('--evaluation-protocol',choices=['legacy','semantic-v2','semantic-v3'],default='legacy')
+    parser.add_argument('--invocation-protocol',choices=['legacy','explicit-state-v1'],default=os.environ.get('KERNELAGENT_INVOCATION_PROTOCOL','legacy'))
+    parser.add_argument('--correctness-only',action='store_true',help='Saved-candidate diagnostic; do not benchmark')
     args = parser.parse_args()
+    os.environ['KERNELAGENT_INVOCATION_PROTOCOL'] = args.invocation_protocol
 
     started = time.perf_counter()
     phase = "setup"
@@ -268,6 +272,9 @@ def main() -> int:
         "speedup": None,
         "metadata": {
             "evaluator": "kernelbench_runner.evaluate_one",
+            "evaluation_protocol": args.evaluation_protocol,
+            "invocation_protocol": args.invocation_protocol,
+            "correctness_only": args.correctness_only,
             "task_dataset": "KernelBench L1 local problem definition",
             "correctness_method": "torch.allclose against task Model",
             "correctness_atol": 1e-3,
@@ -361,13 +368,42 @@ def main() -> int:
         trial_results: list[dict[str, Any]] = []
         pass_count = 0
         runtime_success = True
-        for trial in range(args.num_correct_trials):
+        if args.evaluation_protocol in ('semantic-v2','semantic-v3'):
+            if args.evaluation_protocol=='semantic-v3':
+                from .semantic_v3 import validate_case,cases_for
+            else:
+                from .semantic_contract import validate_case,cases_for
+            cases=cases_for(problem_path.read_text(),reference_model,args.num_correct_trials)
+            def semantic_inputs():
+                values=[_to_device(item,device=device,torch=torch) for item in _args_list(get_inputs())]
+                if 'runtime_inputs' not in payload['metadata']:
+                    from kernel_memory.runtime import describe
+                    payload['metadata']['runtime_inputs']=describe(values)
+                return values
+            for trial,case in enumerate(cases):
+                if args.correctness_only:
+                    print(f'[semantic diagnostic] trial {trial+1}/{len(cases)} start case={case}',flush=True)
+                result=validate_case(reference_model,candidate_model,semantic_inputs,
+                    candidate_model=candidate_model,device=device,
+                    seed=args.seed+17_171*(trial+1),case=case)
+                result['trial']=trial+1
+                trial_results.append(result)
+                if args.correctness_only:
+                    print(f'[semantic diagnostic] trial {trial+1}/{len(cases)} finished passed={result["passed"]} elapsed_s={time.perf_counter()-started:.1f}',flush=True)
+            pass_count=sum(r['passed'] for r in trial_results)
+            runtime_success=not any(r.get('exception') for r in trial_results)
+            payload['compiled']=not any(r.get('exception') in ('CompilationError','PTXASError','CompileTimeAssertionFailure','OutOfResources') for r in trial_results)
+            payload['metadata']['semantic_validation']={'contract':args.evaluation_protocol,'cases':cases,'all_passed':pass_count==len(cases)}
+        for trial in range(0 if args.evaluation_protocol in ('semantic-v2','semantic-v3') else args.num_correct_trials):
             trial_seed = args.seed + 17_171 * (trial + 1)
             _seed_all(trial_seed, torch)
             ref_inputs = [
                 _to_device(item, device=device, torch=torch)
                 for item in _args_list(get_inputs())
             ]
+            if os.environ.get("KERNELAGENT_MEMORY_PROTOCOL") in ("quality-v2", "quality-v3", "quality-v4", "quality-v5") and trial == 0:
+                from kernel_memory.runtime import describe
+                payload["metadata"]["runtime_inputs"] = describe(ref_inputs)
             try:
                 with torch.inference_mode():
                     expected = reference_model(*ref_inputs)
@@ -442,8 +478,11 @@ def main() -> int:
                 "CUDA out of memory during correctness trials"
             )
 
-        if payload["correct"]:
+        if payload["correct"] and not args.correctness_only:
             phase = "benchmark"
+            if args.evaluation_protocol in ('semantic-v2','semantic-v3') and args.benchmark_cache_policy=='preallocate':
+                from .benchmark_memory import release_correctness_cache
+                payload['metadata']['benchmark_allocator_boundary']=release_correctness_cache(torch.cuda)
             perf_seed = args.seed
             _seed_all(perf_seed, torch)
             perf_inputs = [
@@ -499,10 +538,13 @@ def main() -> int:
 
     payload["elapsed_time_s"] = round(time.perf_counter() - started, 3)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(
+    payload['evaluation_complete']=True
+    temporary=args.output.with_suffix(args.output.suffix+'.tmp')
+    temporary.write_text(
         json.dumps(_json_safe(payload), indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+    temporary.replace(args.output)
     print(json.dumps(_json_safe(payload), ensure_ascii=False), flush=True)
     return 0
 

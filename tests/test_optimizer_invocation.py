@@ -88,3 +88,39 @@ def test_worker_retains_provider_error_chain(monkeypatch, tmp_path):
     assert result['infrastructure_error']
     assert result['error_chain'] == ['APITimeoutError']
     assert 'APITimeoutError' in result['traceback']
+
+
+def test_bound_callable_keeps_initialized_model_owner_alive():
+    import gc
+    import weakref
+    model = torch.nn.Linear(3, 2)
+    owner = weakref.ref(model)
+    def kernel(x, weight, bias):
+        return torch.nn.functional.linear(x, weight, bias)
+    bound = bind_kernel_to_model(kernel, model)
+    del model
+    gc.collect()
+    assert owner() is not None
+    assert bound._kernelbench_reference_model is owner()
+    assert bound(torch.ones(1, 3)).shape == (1, 2)
+    del bound
+    gc.collect()
+    assert owner() is None
+
+
+def test_benchmark_reports_structured_error_instead_of_stderr_warning(monkeypatch,tmp_path):
+    import json
+    import threading
+    from triton_kernel_agent.opt_worker_component.benchmarking.benchmark import Benchmark
+    from triton_kernel_agent.opt_worker_component.benchmarking import benchmark as b
+    def child(cmd,**kwargs):
+        result=tmp_path/'benchmark_results.json'
+        result.write_text(json.dumps({'kernels':{'initial_kernel':{'error':'could not resolve model .gn'}}}))
+        return SimpleNamespace(returncode=1,stderr='FutureWarning: deprecated',stdout='execution failed')
+    monkeypatch.setattr(b.subprocess,'run',child)
+    logger=Mock();bench=Benchmark(logger,tmp_path,threading.Lock())
+    result=bench.benchmark_kernel(tmp_path/'initial_kernel.py',tmp_path/'problem.py')
+    assert result['time_ms']==float('inf')
+    assert 'could not resolve model .gn' in logger.error.call_args[0][0]
+    failure=json.loads((tmp_path/'initial_kernel_benchmark_failure.json').read_text())
+    assert failure['stderr']=='FutureWarning: deprecated' and failure['returncode']==1

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import ast
+import os
 
 
-def wrap_kernel_as_modelnew(reference_source: str, kernel_source: str) -> str:
+def wrap_kernel_as_modelnew(reference_source: str, kernel_source: str, *, invocation_protocol=None) -> str:
     """Return source exposing a ``ModelNew`` class for the local evaluator.
 
     KernelAgent's Fuser emits ``kernel_function(...)``. The project evaluator
@@ -14,6 +15,10 @@ def wrap_kernel_as_modelnew(reference_source: str, kernel_source: str) -> str:
     positional signature needs them. The adapter is static code and must be
     verified on A30 against representative L1 tasks.
     """
+    contract=invocation_protocol or os.environ.get('KERNELAGENT_INVOCATION_PROTOCOL','legacy')
+    if contract=='explicit-state-v1':
+        from .invocation import validate_source
+        validate_source(kernel_source)
     tree = ast.parse(kernel_source)
     class_names = {
         node.name for node in tree.body if isinstance(node, ast.ClassDef)
@@ -69,30 +74,24 @@ class ModelNew(_kb_torch.nn.Module):
             )
         return kernel_function(*inputs, *state[:additional_count])
 '''
+    if contract=='explicit-state-v1':
+        start=wrapper.index('        signature = _kb_inspect.signature(kernel_function)')
+        wrapper=wrapper[:start]+"        from kernelbench_runner.invocation import invoke_kernel\n        return invoke_kernel(kernel_function, self._kernelbench_reference_model, inputs, 'explicit-state-v1')\n"
     return kernel_source.rstrip() + wrapper
 
 
-def bind_kernel_to_model(kernel_function, model):
+def bind_kernel_to_model(kernel_function, model, invocation_protocol=None):
     """Bind the same required positional model state used by ModelNew.
 
     Constructor scalars configure Model; they are never appended to runtime
     arguments. Optional kernel parameters retain their declared defaults.
     """
-    import inspect
-    signature = inspect.signature(kernel_function)
-    required_count = sum(
-        p.default is inspect.Parameter.empty
-        for p in signature.parameters.values()
-        if p.kind in (inspect.Parameter.POSITIONAL_ONLY,
-                      inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    )
-    state = list(model.parameters()) + list(model.buffers())
-
+    from .invocation import invoke_kernel
     def bound(*inputs):
         import torch
-        additional_count = max(0, required_count - len(inputs))
-        if additional_count > len(state):
-            raise TypeError("kernel_function requires more positional inputs than the task inputs and initialized model state provide")
         with torch.inference_mode():
-            return kernel_function(*inputs, *state[:additional_count])
+            return invoke_kernel(kernel_function,model,inputs,invocation_protocol)
+    # Match ModelNew's ownership: keep the initialized state owner alive for
+    # the entire callable lifetime, including its non-tensor configuration.
+    bound._kernelbench_reference_model = model
     return bound

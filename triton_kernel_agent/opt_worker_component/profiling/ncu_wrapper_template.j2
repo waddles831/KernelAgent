@@ -270,6 +270,19 @@ torch.cuda.synchronize()
 
 # Main execution: This is what NCU will profile (after skipping warmup launches)
 {% endif %}
+_attributed = os.environ.get('KERNELAGENT_PROFILE_PROTOCOL') == 'launch-attribution-v1'
+if _attributed:
+    status = torch.cuda.cudart().cudaProfilerStart()
+    if status != 0:
+        raise RuntimeError(f'cudaProfilerStart failed: {status}')
 output = run_kernel()
+torch.cuda.synchronize()
+if _attributed:
+    status = torch.cuda.cudart().cudaProfilerStop()
+    if status != 0:
+        raise RuntimeError(f'cudaProfilerStop failed: {status}')
+    import json
+    from pathlib import Path
+    Path(__file__).with_suffix('.capture.json').write_text(json.dumps({'version':'launch-attribution-v1','capture_complete':True,'invocations':1}))
 
 print("Kernel executed successfully, output shape: " + str(output.shape if hasattr(output, 'shape') else type(output)))

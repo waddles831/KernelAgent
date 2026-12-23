@@ -44,6 +44,9 @@ def request_cost(run):
     return {
         'by_phase': by_phase,
         'actual_completed_requests': len(completed),
+        'transport_http_requests_observed':sum((e.get('transport') or {}).get('http_requests_started',0) for e in events),
+        'retried_logical_requests':sum((e.get('transport') or {}).get('attempts_started',0)>1 for e in events),
+        'requests_without_transport_counts':sum(e.get('status') in ('completed','error') and 'http_requests_started' not in (e.get('transport') or {}) for e in events),
         'error_events': sum(e.get('status') == 'error' for e in events),
         'replayed_responses': sum(e.get('responses', 0) for e in cache if e.get('cache_hit')),
         'cache_hit_events': sum(bool(e.get('cache_hit')) for e in cache),

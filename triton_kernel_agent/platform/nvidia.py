@@ -282,12 +282,14 @@ class NvidiaWorkerRunner(WorkerRunner):
         # Polling the queue while polling joins keeps the pipe drained.
         import queue as _queue_mod
 
-        worker_timeout = 1800  # 30 minutes
-        deadline = time.time() + worker_timeout
+        from utils.timeout_contract import worker_timeout as configured_worker_timeout
+        worker_timeout = configured_worker_timeout()
+        self.logger.info(f"Optimization worker timeout limit: {worker_timeout}s (configured maximum wait)")
+        deadline = time.monotonic() + worker_timeout
         results: list[dict[str, Any]] = []
         remaining_workers = list(workers)
 
-        while remaining_workers and time.time() < deadline:
+        while remaining_workers and time.monotonic() < deadline:
             # Drain anything currently in the queue (non-blocking).
             while True:
                 try:
@@ -310,12 +312,17 @@ class NvidiaWorkerRunner(WorkerRunner):
         # Anything still alive past the deadline is hung — terminate it.
         for w in remaining_workers:
             self.logger.warning(f"Worker {w.pid} timed out, terminating")
+            import signal
+            from utils.process_tree import snapshot_descendants, signal_snapshot
+            descendants=snapshot_descendants(w.pid)
+            signal_snapshot(descendants,signal.SIGTERM)
             w.terminate()
             w.join(timeout=5)
             if w.is_alive():
                 self.logger.warning(f"Worker {w.pid} still alive, killing")
                 w.kill()
                 w.join(timeout=2)
+            signal_snapshot(descendants,signal.SIGKILL)
             w.close()
 
         # Final drain after every worker is gone, in case anything was

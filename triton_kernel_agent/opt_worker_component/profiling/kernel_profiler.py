@@ -15,6 +15,9 @@
 """Profiles Triton kernels using NVIDIA Nsight Compute (NCU)."""
 
 import json
+import copy
+import hashlib
+import os
 import logging
 import subprocess
 import time
@@ -51,6 +54,8 @@ class ProfilerMetadata:
     round_num: int
     timestamp: str
     ncu_version: str | None
+    cache_key: str | None = None
+    reused_from: dict[str, Any] | None = None
 
 
 @dataclass
@@ -105,9 +110,17 @@ class KernelProfiler:
         self.artifacts_dir = artifacts_dir
         self.logs_dir = logs_dir
         self.ncu_bin_path = ncu_bin_path
-        self.ncu_timeout_seconds = ncu_timeout_seconds
+        self.ncu_timeout_seconds = (
+            float(os.environ['KERNELAGENT_OPTIMIZATION_PROFILE_TIMEOUT_S'])
+            if 'KERNELAGENT_OPTIMIZATION_PROFILE_TIMEOUT_S' in os.environ else
+            float(os.environ.get('KERNELAGENT_TEST_TIMEOUT_S', ncu_timeout_seconds))
+            if ncu_timeout_seconds == DEFAULT_NCU_TIMEOUT_SECONDS else ncu_timeout_seconds
+        )
         self.profiling_semaphore = profiling_semaphore
         self.wrapper_factory = NCUWrapperFactory(logger)
+        # Instance-local only: never reuse measurements across tasks, processes,
+        # GPUs or experiment arms. Failed profiles are never cached.
+        self._profile_cache: dict[str, ProfilerResults] = {}
 
     @cached_property
     def ncu_version(self) -> str | None:
@@ -148,6 +161,23 @@ class KernelProfiler:
         self.logger.warning(f"Retrying in {wait_time}s...")
         time.sleep(wait_time)
 
+    def _cache_key(self, kernel_file: Path, problem_file: Path) -> str:
+        context = {
+            "version": "instance-exact-profile-v1",
+            "kernel_sha256": hashlib.sha256(kernel_file.read_bytes()).hexdigest(),
+            "problem_sha256": hashlib.sha256(problem_file.read_bytes()).hexdigest(),
+            "problem_path": str(problem_file.resolve()),
+            "template_sha256": hashlib.sha256(self.wrapper_factory.WRAPPER_TEMPLATE.read_bytes()).hexdigest(),
+            "ncu_bin": self.ncu_bin_path,
+            "ncu_version": self.ncu_version,
+            "timeout": self.ncu_timeout_seconds,
+            "launch_skip": 0 if os.environ.get("KERNELAGENT_PROFILE_PROTOCOL")=="launch-attribution-v1" else 3, "launch_count": None if os.environ.get("KERNELAGENT_PROFILE_PROTOCOL")=="launch-attribution-v1" else 20,
+            "environment": {k: v for k, v in os.environ.items()
+                            if k.startswith(("KERNELAGENT_", "CUDA_", "NVIDIA_", "TRITON_"))},
+        }
+        # Only the hash is persisted; environment values may contain local paths.
+        return hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()
+
     def profile_kernel(
         self,
         kernel_file: Path,
@@ -183,6 +213,23 @@ class KernelProfiler:
             >>> if results:
             ...     print(f"DRAM throughput: {results.metrics['dram__throughput']}")
         """
+        lock_timeout=float(os.environ.get('KERNELAGENT_OPTIMIZATION_LOCK_TIMEOUT_S',DEFAULT_SEMAPHORE_TIMEOUT_SECONDS))
+        self.logs_dir.mkdir(parents=True,exist_ok=True)
+        (self.logs_dir/'profiling_timeout_contract.json').write_text(json.dumps({'ncu_timeout_s':self.ncu_timeout_seconds,'lock_wait_timeout_s':lock_timeout}))
+        cache_key = self._cache_key(kernel_file, problem_file)
+        cached = self._profile_cache.get(cache_key)
+        if cached is not None:
+            results = copy.deepcopy(cached)
+            results.metadata = ProfilerMetadata(
+                kernel_file=str(kernel_file), problem_file=str(problem_file),
+                round_num=round_num, timestamp=datetime.utcnow().isoformat() + "Z",
+                ncu_version=self.ncu_version, cache_key=cache_key,
+                reused_from=asdict(cached.metadata),
+            )
+            self._save_profiler_results(results)
+            self.logger.info(f"[Round {round_num}] Reusing exact successful NCU profile {cache_key[:12]} (no NCU launch)")
+            return results
+
         # Create NCU wrapper script
         wrapper_file = self.wrapper_factory.create_ncu_wrapper(
             kernel_file, problem_file, self.artifacts_dir
@@ -194,20 +241,25 @@ class KernelProfiler:
             self.logger.info(f"[Round {round_num}] Waiting for profiling semaphore...")
             # Use timeout to prevent deadlock if another worker was killed while holding semaphore
             semaphore_acquired = self.profiling_semaphore.acquire(
-                timeout=DEFAULT_SEMAPHORE_TIMEOUT_SECONDS
+                timeout=lock_timeout
             )
             if not semaphore_acquired:
                 self.logger.warning(
-                    f"[Round {round_num}] Semaphore timeout after {DEFAULT_SEMAPHORE_TIMEOUT_SECONDS}s, "
+                    f"[Round {round_num}] Semaphore timeout after {lock_timeout}s, "
                     "skipping profiling for this round"
                 )
                 return None
             self.logger.info(f"[Round {round_num}] Acquired profiling semaphore")
 
         try:
-            return self._profile_kernel_impl(
+            results = self._profile_kernel_impl(
                 wrapper_file, kernel_file, problem_file, round_num, max_retries
             )
+            if results is not None and results.metrics:
+                results.metadata.cache_key = cache_key
+                self._save_profiler_results(results)
+                self._profile_cache[cache_key] = copy.deepcopy(results)
+            return results
         finally:
             if semaphore_acquired:
                 self.profiling_semaphore.release()
@@ -231,19 +283,29 @@ class KernelProfiler:
 
                 # Profile with NCU
                 csv_file = f"ncu_round_{round_num}.csv"
+                attributed = os.environ.get('KERNELAGENT_PROFILE_PROTOCOL') == 'launch-attribution-v1'
+                capture_file = wrapper_file.with_suffix('.capture.json')
+                capture_file.unlink(missing_ok=True)
                 csv_path = profile_triton_kernel(
                     benchmark_script=wrapper_file,
                     workdir=self.artifacts_dir,
                     out_csv=csv_file,
                     ncu_bin=self.ncu_bin_path,
-                    launch_skip=3,  # Skip warmup iterations, capture final run
-                    launch_count=20,
+                    launch_skip=0 if attributed else 3,
+                    launch_count=0 if attributed else 20,
+                    capture_range=attributed,
                     timeout=self.ncu_timeout_seconds,
                 )
 
                 # Load and parse metrics
-                metrics_df = load_ncu_metrics(csv_path, select="last")
-                metrics = json.loads(metrics_to_prompt(metrics_df))
+                if attributed:
+                    from kernel_memory.profile_attribution import load_launches, attribute
+                    metrics_df = load_launches(csv_path)
+                    complete = capture_file.exists() and json.loads(capture_file.read_text()).get('capture_complete') is True
+                    metrics = attribute(metrics_df, capture_complete=complete)
+                else:
+                    metrics_df = load_ncu_metrics(csv_path, select="last")
+                    metrics = json.loads(metrics_to_prompt(metrics_df))
 
                 # Build ProfilerResults
                 results = ProfilerResults(

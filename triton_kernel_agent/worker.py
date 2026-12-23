@@ -133,14 +133,21 @@ def without_unused_reference_harness(source: str) -> str:
                    isinstance(n, ast.ClassDef) and n.name == 'ModelNew'
                    for n in tree.body):
         return source
-    names = {'Model', 'get_inputs', 'get_init_inputs', 'test_kernel', 'run_tests'}
     def inert_definition(node):
         if node.decorator_list:
             return False
         if isinstance(node, ast.FunctionDef):
-            defaults = [*node.args.defaults, *filter(None, node.args.kw_defaults)]
+            defaults = [*node.args.defaults, *filter(None, node.args.kw_defaults),
+                        *[a.annotation for a in [*node.args.posonlyargs, *node.args.args,
+                                                *node.args.kwonlyargs]
+                          if a.annotation is not None]]
+            if node.returns is not None:
+                defaults.append(node.returns)
             return not any(isinstance(child, ast.Call)
                            for default in defaults for child in ast.walk(default))
+        if node.keywords or any(isinstance(child, ast.Call)
+                                for base in node.bases for child in ast.walk(base)):
+            return False
         return all(
             (isinstance(child, ast.FunctionDef) and inert_definition(child))
             or isinstance(child, ast.Pass)
@@ -148,8 +155,17 @@ def without_unused_reference_harness(source: str) -> str:
                 and isinstance(child.value.value, str))
             for child in node.body)
     removable = {n.name: n for n in tree.body
-                 if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names
+                 if isinstance(n, (ast.FunctionDef, ast.ClassDef))
+                 and n.name != 'kernel_function'
                  and inert_definition(n)}
+    # Binding a bare name does not invoke it. Keep aliases only if their name
+    # is reachable from the entry point or from another executable statement.
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id != 'kernel_function'
+                and isinstance(node.value, ast.Name)):
+            removable[node.targets[0].id] = node
     main_guards = [n for n in tree.body if isinstance(n, ast.If)
                    and not n.orelse
                    and ast.dump(n.test) == ast.dump(ast.parse(
@@ -378,9 +394,8 @@ class VerificationWorker:
     def _detect_pytorch_compute(self, kernel_code: str) -> str | None:
         """Detect disallowed PyTorch usage inside the kernel wrapper."""
         # Generated standalone self-tests may carry an unused reference Model.
-        # Keep scanning every executable statement and every helper except these
-        # conventional harness definitions, and retain any harness definition
-        # referenced by the actual implementation (including indirect calls).
+        # Scan every executable statement and all dependencies reachable from
+        # kernel_function, including aliases and indirect helper calls.
         if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':
             kernel_code = without_unused_reference_harness(kernel_code)
         sanitized = self._strip_comments_and_strings(kernel_code)
@@ -471,6 +486,20 @@ class VerificationWorker:
         if self.provider:
             try:
                 self.logger.info(f"Refining kernel using {self.openai_model}")
+                # Compiler failures may include megabytes of generated IR. Keep
+                # the raw output as evidence, but never interpolate it unbounded
+                # into a paid refinement request.
+                from utils.diagnostic_feedback import bounded_diagnostic
+                import time
+                raw_error_info = error_info
+                error_info = {k: bounded_diagnostic(v) if k in ('stdout','stderr') else v
+                              for k,v in raw_error_info.items()}
+                if error_info != raw_error_info:
+                    evidence = self.log_dir / f'refinement_diagnostics_{time.time_ns()}.json'
+                    evidence.write_text(json.dumps({'raw':raw_error_info,'prompt':error_info,
+                        'kernel_code':kernel_code,'test_code':test_code,
+                        'problem_description':problem_description},indent=2))
+                    self.logger.info('Oversized diagnostics abbreviated for prompt; full evidence: %s',evidence)
 
                 # Build context from history
                 history_context = ""

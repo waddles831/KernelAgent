@@ -4,12 +4,21 @@ from pathlib import Path
 import shutil
 
 
-def seed_prefix(source, destination, selected_ids):
+def seed_prefix(source, destination, selected_ids, *, required_protocols=None):
     if not source:
         return set()
     source, destination = Path(source).resolve(), Path(destination).resolve()
     if source == destination:
         raise ValueError('Repair prefix must be a separate directory')
+    if required_protocols is not None:
+        provenance=source/'prefix_protocols.json'
+        if provenance.exists():identity=json.loads(provenance.read_text())
+        elif (source/'config.json').exists():
+            from utils.protocol_contract import prefix_identity
+            identity=prefix_identity(json.loads((source/'config.json').read_text()))
+        else:raise ValueError('Missing prefix protocol identity; explicit revalidation required')
+        if identity!=required_protocols:
+            raise ValueError('Prefix protocol mismatch; old results cannot be relabelled')
     data = (source/'task_results.jsonl').read_bytes()
     records = [json.loads(line) for line in data.splitlines() if line.strip()]
     ids = [r['task_id'] for r in records]

@@ -698,6 +698,10 @@ class OptimizationManager:
         # single writer; workers never touch a shared database.
         if self.memory_config is not None:
             for r in results:
+                if self.memory_config.get('protocol')=='quality-v5':
+                    from kernel_memory.adoption import bind_global_scope
+                    for attempt in list(r.get('attempts') or [])+[r.get('attempt')]:
+                        if isinstance(attempt,dict):bind_global_scope(attempt.get('memory_decision'),round_num,r.get('worker_id'))
                 self._memory_evidence.append(
                     {
                         "worker_id": r.get("worker_id"),
@@ -713,7 +717,13 @@ class OptimizationManager:
                         "error": r.get("error"),
                     }
                 )
-                self._memory_retrievals.extend(r.get("retrievals") or [])
+                retrievals=r.get("retrievals") or []
+                if self.memory_config.get("protocol") in ("quality-v4", "quality-v5"):
+                    for retrieval in retrievals:
+                        retrieval["worker_local_round_num"]=retrieval.get("round_num")
+                        retrieval["round_num"]=round_num
+                        retrieval["worker_id"]=r.get("worker_id")
+                self._memory_retrievals.extend(retrievals)
 
         # Preserve errors even for M- arms; debug logging previously dropped
         # the underlying transport exception chain returned by the child.
