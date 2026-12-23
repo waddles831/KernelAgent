@@ -1,0 +1,24 @@
+{
+  "utc": "2026-11-30T11:46:27.854299+00:00",
+  "plan_sha256": "3ee4fa77a60ebdd384273a6fa1e10257d1d1b7ed60f53013d49bbb59b8a2df31",
+  "scores": {
+    "null": {
+      "measurement": "/data/root/work/KernelAgent-memory-v5-anchor/runs/task17_delivered_mask_attribution_20261130/timing/null/attempt01/measurement.json",
+      "sha256": "946b2dec8952cf058d03bb06c7e7590ec95ee6feaa034e7b8d9b98502662b8a3",
+      "ratio": 1.0001259355475989
+    },
+    "native_1": {
+      "measurement": "/data/root/work/KernelAgent-memory-v5-anchor/runs/task17_delivered_mask_attribution_20261130/timing/native_1/attempt01/measurement.json",
+      "sha256": "cedba488d793322365debfcaa1464d787ff15b7a5d30d16eddee15eb1849d94d",
+      "ratio": 1.0001007595903382
+    },
+    "native_2": {
+      "measurement": "/data/root/work/KernelAgent-memory-v5-anchor/runs/task17_delivered_mask_attribution_20261130/timing/native_2/attempt01/measurement.json",
+      "sha256": "f4fd190a5752054d16874ef9a5b4e401b9f8ac767d453d4a1d829e2546bff193",
+      "ratio": 1.0
+    }
+  },
+  "null_abs_log_bound": 0.0001763036066651148,
+  "attribution_gate_passed": false,
+  "primary_release": false
+}

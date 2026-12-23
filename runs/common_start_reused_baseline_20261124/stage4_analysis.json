@@ -1,0 +1,778 @@
+{
+  "stage": "accumulative_primary",
+  "complete": true,
+  "runs": [
+    {
+      "name": "s241110_paired",
+      "seed": 241110,
+      "arm": "memory_off",
+      "planned": 100,
+      "observed": 100,
+      "correct": 98,
+      "failed_observed": [
+        90,
+        73
+      ],
+      "missing": []
+    },
+    {
+      "name": "s241110_paired",
+      "seed": 241110,
+      "arm": "memory_on",
+      "planned": 100,
+      "observed": 100,
+      "correct": 98,
+      "failed_observed": [
+        90,
+        73
+      ],
+      "missing": []
+    },
+    {
+      "name": "s241111_paired",
+      "seed": 241111,
+      "arm": "memory_off",
+      "planned": 100,
+      "observed": 100,
+      "correct": 99,
+      "failed_observed": [
+        90
+      ],
+      "missing": []
+    },
+    {
+      "name": "s241111_paired",
+      "seed": 241111,
+      "arm": "memory_on",
+      "planned": 100,
+      "observed": 100,
+      "correct": 99,
+      "failed_observed": [
+        90
+      ],
+      "missing": []
+    }
+  ],
+  "blocks": [
+    {
+      "name": "F1",
+      "planned_task_seed_pairs": 40,
+      "joint_valid_both_seed_tasks": 19,
+      "missing_or_failed": [
+        90
+      ],
+      "conditional_latency_GMR_on_over_off": 0.9977259847125017
+    },
+    {
+      "name": "H1",
+      "planned_task_seed_pairs": 10,
+      "joint_valid_both_seed_tasks": 5,
+      "missing_or_failed": [],
+      "conditional_latency_GMR_on_over_off": 1.1068600267525535
+    },
+    {
+      "name": "F2",
+      "planned_task_seed_pairs": 40,
+      "joint_valid_both_seed_tasks": 20,
+      "missing_or_failed": [],
+      "conditional_latency_GMR_on_over_off": 1.0004846464113988
+    },
+    {
+      "name": "H2",
+      "planned_task_seed_pairs": 10,
+      "joint_valid_both_seed_tasks": 5,
+      "missing_or_failed": [],
+      "conditional_latency_GMR_on_over_off": 1.002321265648985
+    },
+    {
+      "name": "F3",
+      "planned_task_seed_pairs": 40,
+      "joint_valid_both_seed_tasks": 20,
+      "missing_or_failed": [],
+      "conditional_latency_GMR_on_over_off": 1.0266421031290562
+    },
+    {
+      "name": "H3",
+      "planned_task_seed_pairs": 10,
+      "joint_valid_both_seed_tasks": 5,
+      "missing_or_failed": [],
+      "conditional_latency_GMR_on_over_off": 0.9365716390688466
+    },
+    {
+      "name": "F4",
+      "planned_task_seed_pairs": 40,
+      "joint_valid_both_seed_tasks": 19,
+      "missing_or_failed": [
+        73
+      ],
+      "conditional_latency_GMR_on_over_off": 0.9769755788180214
+    },
+    {
+      "name": "H4",
+      "planned_task_seed_pairs": 10,
+      "joint_valid_both_seed_tasks": 5,
+      "missing_or_failed": [],
+      "conditional_latency_GMR_on_over_off": 0.9996930882248996
+    }
+  ],
+  "inputs": {
+    "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_reused_baseline_20261124/plan.json": "8db90cc659abb466445df13e8d4ef1df004609b27fe92cc2092b6ec537824bc5",
+    "/data/root/work/KernelAgent-memory-v5-anchor/docs/ACCUMULATIVE_SPLIT_241109.json": "6ee999f6ef5e5cbe070652a76b9224871a2a4f0802283a789ae168a2a75d4bce",
+    "/data/root/work/KernelAgent-memory-v5-anchor/docs/ACCUMULATIVE_OPPORTUNITY_MAP_241109.json": "02dc4d4ef3d3f9faa8a9a0b1aa81fdcfcb0550bb0998ea46216bd071bf993d21",
+    "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_reused_baseline_20261124/configs/s241110_paired.json": "b99746e942c740c880a80495032288dc2747a4296466b24d44f1c39764290691",
+    "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_reused_baseline_20261124/experiments/s241110_paired/task_results.jsonl": "036c144674dd4383ddc748957320febf24578057f9bc5c9220f2d1503e5d587d",
+    "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_reused_baseline_20261124/configs/s241111_paired.json": "9aeb5b38e7ca6dcb586918df93f2b15d092c6284fa5c68860d5ce75d681fcd10",
+    "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_reused_baseline_20261124/experiments/s241111_paired/task_results.jsonl": "51a2cfad295a1a6d7a3b26783d64ef052040ee7ab21fdc8341f15bbc001fcbd2"
+  },
+  "continuation_blocks": {
+    "F1": [
+      {
+        "seed": 241110,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 19,
+            "final_over_ordinary_GMR": 0.9420938333710199
+          },
+          "memory_on": {
+            "n": 19,
+            "final_over_ordinary_GMR": 0.9470335352024812
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 19,
+          "on_over_off_retained_ratio_GMR": 1.0052433225401614
+        }
+      },
+      {
+        "seed": 241111,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 19,
+            "final_over_ordinary_GMR": 0.97883986080308
+          },
+          "memory_on": {
+            "n": 19,
+            "final_over_ordinary_GMR": 0.9693107201640347
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 19,
+          "on_over_off_retained_ratio_GMR": 0.9902648624962747
+        }
+      }
+    ],
+    "H1": [
+      {
+        "seed": 241110,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.9419727977670385
+          },
+          "memory_on": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.9432650905692433
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 5,
+          "on_over_off_retained_ratio_GMR": 1.0013719003407193
+        }
+      },
+      {
+        "seed": 241111,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.8130788327021838
+          },
+          "memory_on": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.994769959383897
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 5,
+          "on_over_off_retained_ratio_GMR": 1.2234606527363174
+        }
+      }
+    ],
+    "F2": [
+      {
+        "seed": 241110,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9614377398070807
+          },
+          "memory_on": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9658058088794584
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 20,
+          "on_over_off_retained_ratio_GMR": 1.0045432677452981
+        }
+      },
+      {
+        "seed": 241111,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9626572489995533
+          },
+          "memory_on": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9592325216967555
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 20,
+          "on_over_off_retained_ratio_GMR": 0.9964424229845494
+        }
+      }
+    ],
+    "H2": [
+      {
+        "seed": 241110,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.9939212166015602
+          },
+          "memory_on": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.9938521125830445
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 5,
+          "on_over_off_retained_ratio_GMR": 0.9999304733440021
+        }
+      },
+      {
+        "seed": 241111,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.8262304466775512
+          },
+          "memory_on": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.8301284153945687
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 5,
+          "on_over_off_retained_ratio_GMR": 1.0047177742392477
+        }
+      }
+    ],
+    "F3": [
+      {
+        "seed": 241110,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9163957713971187
+          },
+          "memory_on": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9187190124901945
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 20,
+          "on_over_off_retained_ratio_GMR": 1.002535194034706
+        }
+      },
+      {
+        "seed": 241111,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9502718081568734
+          },
+          "memory_on": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9990480111318303
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 20,
+          "on_over_off_retained_ratio_GMR": 1.0513286857047377
+        }
+      }
+    ],
+    "H3": [
+      {
+        "seed": 241110,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.9824738357304875
+          },
+          "memory_on": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.9870189314430197
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 5,
+          "on_over_off_retained_ratio_GMR": 1.0046261748122307
+        }
+      },
+      {
+        "seed": 241111,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 5,
+            "final_over_ordinary_GMR": 1.0
+          },
+          "memory_on": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.8731271960657925
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 5,
+          "on_over_off_retained_ratio_GMR": 0.8731271960657925
+        }
+      }
+    ],
+    "F4": [
+      {
+        "seed": 241110,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 19,
+            "final_over_ordinary_GMR": 0.9696280568040094
+          },
+          "memory_on": {
+            "n": 19,
+            "final_over_ordinary_GMR": 0.9232262354926907
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 19,
+          "on_over_off_retained_ratio_GMR": 0.9521447208692952
+        }
+      },
+      {
+        "seed": 241111,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9408534021857354
+          },
+          "memory_on": {
+            "n": 20,
+            "final_over_ordinary_GMR": 0.9431058701260701
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 20,
+          "on_over_off_retained_ratio_GMR": 1.0023940689751472
+        }
+      }
+    ],
+    "H4": [
+      {
+        "seed": 241110,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.9834348285644129
+          },
+          "memory_on": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.983446189716702
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 5,
+          "on_over_off_retained_ratio_GMR": 1.000011552521793
+        }
+      },
+      {
+        "seed": 241111,
+        "ordinary_to_final": {
+          "memory_off": {
+            "n": 5,
+            "final_over_ordinary_GMR": 1.0
+          },
+          "memory_on": {
+            "n": 5,
+            "final_over_ordinary_GMR": 0.9993747253463428
+          }
+        },
+        "same_ordinary_kernel": {
+          "n": 5,
+          "on_over_off_retained_ratio_GMR": 0.9993747253463428
+        }
+      }
+    ]
+  },
+  "primary_timing": "retained_latency_relative_to_common_start",
+  "inference_ready": false,
+  "missing_or_failed_joint_tasks": [
+    90,
+    73
+  ],
+  "strong_self_evolution_proven": false,
+  "separate_content_and_reset_controls_observed": false,
+  "interpretation": "Guarded retained latency relative to the common ordinary incumbent. Task is the independent unit and the two seeds remain paired. Incomplete stages report descriptive conditional ratios and planned coverage. Attribution to memory content and reset still requires the separate controls.",
+  "heldout_progress": [
+    {
+      "block": "H1",
+      "source_tasks_scheduled_before_evaluation": 20,
+      "summary_by_seed": [
+        {
+          "seed": 241110,
+          "ordinary_to_final": {
+            "memory_off": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.9419727977670385
+            },
+            "memory_on": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.9432650905692433
+            }
+          },
+          "same_ordinary_kernel": {
+            "n": 5,
+            "on_over_off_retained_ratio_GMR": 1.0013719003407193
+          }
+        },
+        {
+          "seed": 241111,
+          "ordinary_to_final": {
+            "memory_off": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.8130788327021838
+            },
+            "memory_on": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.994769959383897
+            }
+          },
+          "same_ordinary_kernel": {
+            "n": 5,
+            "on_over_off_retained_ratio_GMR": 1.2234606527363174
+          }
+        }
+      ],
+      "opportunity": {
+        "planned_tasks": 1,
+        "joint_valid_tasks": 1,
+        "on_over_off_gain_ratio_GMR": 0.9998676591802153
+      },
+      "no_opportunity": {
+        "planned_tasks": 4,
+        "joint_valid_tasks": 4,
+        "on_over_off_gain_ratio_GMR": 1.135351267519332
+      }
+    },
+    {
+      "block": "H2",
+      "source_tasks_scheduled_before_evaluation": 40,
+      "summary_by_seed": [
+        {
+          "seed": 241110,
+          "ordinary_to_final": {
+            "memory_off": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.9939212166015602
+            },
+            "memory_on": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.9938521125830445
+            }
+          },
+          "same_ordinary_kernel": {
+            "n": 5,
+            "on_over_off_retained_ratio_GMR": 0.9999304733440021
+          }
+        },
+        {
+          "seed": 241111,
+          "ordinary_to_final": {
+            "memory_off": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.8262304466775512
+            },
+            "memory_on": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.8301284153945687
+            }
+          },
+          "same_ordinary_kernel": {
+            "n": 5,
+            "on_over_off_retained_ratio_GMR": 1.0047177742392477
+          }
+        }
+      ],
+      "opportunity": {
+        "planned_tasks": 5,
+        "joint_valid_tasks": 5,
+        "on_over_off_gain_ratio_GMR": 1.002321265648985
+      },
+      "no_opportunity": {
+        "planned_tasks": 0,
+        "joint_valid_tasks": 0,
+        "on_over_off_gain_ratio_GMR": null
+      }
+    },
+    {
+      "block": "H3",
+      "source_tasks_scheduled_before_evaluation": 60,
+      "summary_by_seed": [
+        {
+          "seed": 241110,
+          "ordinary_to_final": {
+            "memory_off": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.9824738357304875
+            },
+            "memory_on": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.9870189314430197
+            }
+          },
+          "same_ordinary_kernel": {
+            "n": 5,
+            "on_over_off_retained_ratio_GMR": 1.0046261748122307
+          }
+        },
+        {
+          "seed": 241111,
+          "ordinary_to_final": {
+            "memory_off": {
+              "n": 5,
+              "final_over_ordinary_GMR": 1.0
+            },
+            "memory_on": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.8731271960657925
+            }
+          },
+          "same_ordinary_kernel": {
+            "n": 5,
+            "on_over_off_retained_ratio_GMR": 0.8731271960657925
+          }
+        }
+      ],
+      "opportunity": {
+        "planned_tasks": 4,
+        "joint_valid_tasks": 4,
+        "on_over_off_gain_ratio_GMR": 0.9213534218316715
+      },
+      "no_opportunity": {
+        "planned_tasks": 1,
+        "joint_valid_tasks": 1,
+        "on_over_off_gain_ratio_GMR": 1.0
+      }
+    },
+    {
+      "block": "H4",
+      "source_tasks_scheduled_before_evaluation": 80,
+      "summary_by_seed": [
+        {
+          "seed": 241110,
+          "ordinary_to_final": {
+            "memory_off": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.9834348285644129
+            },
+            "memory_on": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.983446189716702
+            }
+          },
+          "same_ordinary_kernel": {
+            "n": 5,
+            "on_over_off_retained_ratio_GMR": 1.000011552521793
+          }
+        },
+        {
+          "seed": 241111,
+          "ordinary_to_final": {
+            "memory_off": {
+              "n": 5,
+              "final_over_ordinary_GMR": 1.0
+            },
+            "memory_on": {
+              "n": 5,
+              "final_over_ordinary_GMR": 0.9993747253463428
+            }
+          },
+          "same_ordinary_kernel": {
+            "n": 5,
+            "on_over_off_retained_ratio_GMR": 0.9993747253463428
+          }
+        }
+      ],
+      "opportunity": {
+        "planned_tasks": 5,
+        "joint_valid_tasks": 5,
+        "on_over_off_gain_ratio_GMR": 0.9996930882248996
+      },
+      "no_opportunity": {
+        "planned_tasks": 0,
+        "joint_valid_tasks": 0,
+        "on_over_off_gain_ratio_GMR": null
+      }
+    }
+  ],
+  "estimation_scope": "paired-correct conditional tasks; missing/failed targets excluded transparently; confirmatory all-target gate unchanged",
+  "conditional_prequential_tasks": [
+    14,
+    39,
+    9,
+    95,
+    15,
+    99,
+    38,
+    4,
+    71,
+    77,
+    28,
+    69,
+    41,
+    49,
+    70,
+    19,
+    68,
+    55,
+    47,
+    43,
+    54,
+    81,
+    48,
+    18,
+    10,
+    60,
+    46,
+    22,
+    89,
+    24,
+    94,
+    34,
+    84,
+    21,
+    17,
+    88,
+    85,
+    75,
+    63,
+    40,
+    13,
+    45,
+    8,
+    30,
+    92,
+    5,
+    51,
+    20,
+    57,
+    86,
+    65,
+    2,
+    67,
+    96,
+    56,
+    35,
+    50,
+    79,
+    82,
+    36,
+    1,
+    76,
+    87,
+    78,
+    53,
+    7,
+    25,
+    32,
+    16,
+    12,
+    93,
+    64,
+    27,
+    100,
+    37,
+    59,
+    42,
+    83
+  ],
+  "conditional_heldout_tasks": [
+    29,
+    44,
+    3,
+    72,
+    74,
+    31,
+    80,
+    98,
+    33,
+    61,
+    66,
+    11,
+    91,
+    97,
+    58,
+    23,
+    6,
+    52,
+    62,
+    26
+  ],
+  "model_columns": [
+    "intercept",
+    "exposure/60",
+    "conv",
+    "loss",
+    "matmul",
+    "norm",
+    "pooling",
+    "reduction",
+    "scan",
+    "opportunity"
+  ],
+  "beta": {
+    "estimate_log": 0.020339317853055358,
+    "CI95_log": [
+      -0.012554163633749638,
+      0.06943788861074869
+    ],
+    "one_sided_centered_bootstrap_p": 0.1850814918508149
+  },
+  "gamma": {
+    "estimate_log": -0.011750678728574682,
+    "CI95_log": [
+      -0.05576501930286549,
+      0.02294937350039398
+    ],
+    "one_sided_centered_bootstrap_p": 0.72002799720028
+  },
+  "heldout": {
+    "estimate_log": -0.009502388834574816,
+    "CI95_log": [
+      -0.07693202714271793,
+      0.04874445793555774
+    ],
+    "one_sided_centered_bootstrap_p": 0.6373362663733627
+  },
+  "per_seed_beta": [
+    0.038948862454597964,
+    0.0017297732515127347
+  ],
+  "null_estimand_points": {
+    "beta": -0.10557823851331075,
+    "gamma": 0.14897000431121016,
+    "heldout_descriptive_mean_abs_log": 0.11819356892511235
+  },
+  "primary_unadjusted_screen": false,
+  "primary_screen_scope": "Unadjusted primary-only screen, not strong seven-endpoint/Holm/content-equivalence/reset claim. Controls absent, no automatic release."
+}

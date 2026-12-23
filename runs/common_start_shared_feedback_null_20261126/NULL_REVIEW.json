@@ -1,0 +1,214 @@
+{
+  "plan_sha256": "b99535d2803831994304a27bfe4593a559dab569c6845462bd60417e22b7bf18",
+  "technical_checks_passed": true,
+  "valid_pairs": 8,
+  "recorded_outcomes": 16,
+  "max_abs_final_log_ratio": 0.0,
+  "same_start_cutoff": 0.025317807984289897,
+  "cross_seed_diagnostic": {
+    "77": {
+      "ordinary_hash_differs": true,
+      "abs_blank_log_gain_difference": 0.06997154298010377
+    },
+    "18": {
+      "ordinary_hash_differs": true,
+      "abs_blank_log_gain_difference": 0.3453482373947645
+    },
+    "43": {
+      "ordinary_hash_differs": true,
+      "abs_blank_log_gain_difference": 0.0
+    },
+    "79": {
+      "ordinary_hash_differs": true,
+      "abs_blank_log_gain_difference": 0.9324086949832423
+    }
+  },
+  "mismatches": [],
+  "pair_results": [
+    {
+      "task": 77,
+      "seed": 241110,
+      "valid": true,
+      "same_finalist": true,
+      "same_final_endpoint": true,
+      "optimizer_requests_match": true,
+      "request_differences": [],
+      "shared_feedback_match": true,
+      "final_evaluator_shared": true,
+      "final_log_ratio": 0.0,
+      "canonical_candidate_over_incumbent": {
+        "memory_on": [
+          0.4037731278839104,
+          0.4039113196941603
+        ],
+        "memory_off": [
+          0.4026159321338887,
+          0.4033662190641227
+        ]
+      },
+      "blank_log_gain_from_ordinary": 0.908841295481726,
+      "ordinary_sha256": "ccd3f6ea4eb71ce67dffe6457488931fbb083b86a621ddf4b208a393b777ad6e"
+    },
+    {
+      "task": 18,
+      "seed": 241110,
+      "valid": true,
+      "same_finalist": true,
+      "same_final_endpoint": true,
+      "optimizer_requests_match": true,
+      "request_differences": [],
+      "shared_feedback_match": true,
+      "final_evaluator_shared": true,
+      "final_log_ratio": 0.0,
+      "canonical_candidate_over_incumbent": {
+        "memory_on": [],
+        "memory_off": []
+      },
+      "blank_log_gain_from_ordinary": -0.0,
+      "ordinary_sha256": "6fb16420cb5074b8545d55fc8d368d665abf497c015d767afa6506f977fbec05"
+    },
+    {
+      "task": 43,
+      "seed": 241110,
+      "valid": true,
+      "same_finalist": true,
+      "same_final_endpoint": true,
+      "optimizer_requests_match": true,
+      "request_differences": [],
+      "shared_feedback_match": true,
+      "final_evaluator_shared": true,
+      "final_log_ratio": 0.0,
+      "canonical_candidate_over_incumbent": {
+        "memory_on": [],
+        "memory_off": []
+      },
+      "blank_log_gain_from_ordinary": -0.0,
+      "ordinary_sha256": "dc1168c016cd0385e89993deade60a729d88a6ccce274debbd723abf82a5eba7"
+    },
+    {
+      "task": 79,
+      "seed": 241110,
+      "valid": true,
+      "same_finalist": true,
+      "same_final_endpoint": true,
+      "optimizer_requests_match": true,
+      "request_differences": [],
+      "shared_feedback_match": true,
+      "final_evaluator_shared": true,
+      "final_log_ratio": 0.0,
+      "canonical_candidate_over_incumbent": {
+        "memory_on": [
+          0.39051716605099906,
+          0.3904416258644297
+        ],
+        "memory_off": [
+          0.39053280691513503,
+          0.39052184159923636
+        ]
+      },
+      "blank_log_gain_from_ordinary": 0.9402573397593132,
+      "ordinary_sha256": "c5c3f2a6540b53f1fb6f126c5398e4b788433d442e614fc6c17a159b9137de22"
+    },
+    {
+      "task": 77,
+      "seed": 241111,
+      "valid": true,
+      "same_finalist": true,
+      "same_final_endpoint": true,
+      "optimizer_requests_match": true,
+      "request_differences": [],
+      "shared_feedback_match": true,
+      "final_evaluator_shared": true,
+      "final_log_ratio": 0.0,
+      "canonical_candidate_over_incumbent": {
+        "memory_on": [
+          0.37411865742278083,
+          0.3730390793430197
+        ],
+        "memory_off": [
+          0.3778410867672067,
+          0.37368424614998336
+        ]
+      },
+      "blank_log_gain_from_ordinary": 0.9788128384618298,
+      "ordinary_sha256": "3d59b164fc55c6ea85ed325b6ed8563520c0feedc73e78ab19363e63492793aa"
+    },
+    {
+      "task": 18,
+      "seed": 241111,
+      "valid": true,
+      "same_finalist": true,
+      "same_final_endpoint": true,
+      "optimizer_requests_match": true,
+      "request_differences": [],
+      "shared_feedback_match": true,
+      "final_evaluator_shared": true,
+      "final_log_ratio": 0.0,
+      "canonical_candidate_over_incumbent": {
+        "memory_on": [
+          0.7090681172238339,
+          0.7151703226308336
+        ],
+        "memory_off": [
+          0.708052036039806,
+          0.7078955078014133
+        ]
+      },
+      "blank_log_gain_from_ordinary": 0.3453482373947645,
+      "ordinary_sha256": "bfc0568423d9f040f47280cdf79e6cc6735112b96ce06093c0ebcd0a9defff2c"
+    },
+    {
+      "task": 43,
+      "seed": 241111,
+      "valid": true,
+      "same_finalist": true,
+      "same_final_endpoint": true,
+      "optimizer_requests_match": true,
+      "request_differences": [],
+      "shared_feedback_match": true,
+      "final_evaluator_shared": true,
+      "final_log_ratio": 0.0,
+      "canonical_candidate_over_incumbent": {
+        "memory_on": [],
+        "memory_off": []
+      },
+      "blank_log_gain_from_ordinary": -0.0,
+      "ordinary_sha256": "0bbf8e42393c1f7a5e63317cf9b400f35048aa28c2051da605bb0d8bb2176d92"
+    },
+    {
+      "task": 79,
+      "seed": 241111,
+      "valid": true,
+      "same_finalist": true,
+      "same_final_endpoint": true,
+      "optimizer_requests_match": true,
+      "request_differences": [],
+      "shared_feedback_match": true,
+      "final_evaluator_shared": true,
+      "final_log_ratio": 0.0,
+      "canonical_candidate_over_incumbent": {
+        "memory_on": [
+          0.9893005179152724,
+          0.9911787123407163
+        ],
+        "memory_off": [
+          0.9912909910032692,
+          0.9930739608305025
+        ]
+      },
+      "blank_log_gain_from_ordinary": 0.007848644776070952,
+      "ordinary_sha256": "2db4351ed0cf526b6d5b36f2a71154bdc278c59a937833a68deb17bec1accc7a"
+    }
+  ],
+  "checkpoints": {
+    "s241110_paired": {
+      "checkpoint_sha256": "c3395302e8ec06029810236f76d45a7b280c9e471512d5d4b81cd094c0f6765a",
+      "results_sha256": "027bcae076d579c05ad35a4ac442e536b970c645c7363a4f3137ba081aae4c6e"
+    },
+    "s241111_paired": {
+      "checkpoint_sha256": "c2ae8161e39f8eb19c8c322bf12ad70f4a0e44d828e9386edd350e80d6ecf800",
+      "results_sha256": "f2840257209f31d4611069f2f43a89183bb5fa0115b1fe019d85864bb3e827a1"
+    }
+  },
+  "limit": "Byte-identical finalists may share one final evaluator result. Canonical paired candidate ratios are recorded separately. Independent-draw variation and memory effects remain unmeasured."
+}

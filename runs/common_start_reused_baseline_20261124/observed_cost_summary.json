@@ -1,0 +1,112 @@
+{
+  "logical_calls_with_terminal_events": 2209,
+  "terminal_statuses": {
+    "completed": 2209
+  },
+  "calls_by_phase": {
+    "generation": 306,
+    "refinement": 138,
+    "reflexion": 563,
+    "analysis": 395,
+    "optimization": 489,
+    "memory_distillation_facts_v1": 160,
+    "memory_selection_facts_v2": 158
+  },
+  "observed_usage": {
+    "prompt_tokens": 20651894,
+    "completion_tokens": 16610983,
+    "total_tokens": 37262877,
+    "prompt_cache_hit_tokens": 6873191,
+    "prompt_cache_miss_tokens": 13778703
+  },
+  "observed_usage_by_phase": {
+    "generation": {
+      "prompt_tokens": 2455134,
+      "completion_tokens": 2616018,
+      "total_tokens": 5071152,
+      "prompt_cache_hit_tokens": 2165760,
+      "prompt_cache_miss_tokens": 289374
+    },
+    "refinement": {
+      "prompt_tokens": 1179849,
+      "completion_tokens": 1777457,
+      "total_tokens": 2957306,
+      "prompt_cache_hit_tokens": 833920,
+      "prompt_cache_miss_tokens": 345929
+    },
+    "reflexion": {
+      "prompt_tokens": 271153,
+      "completion_tokens": 453875,
+      "total_tokens": 725028,
+      "prompt_cache_hit_tokens": 3456,
+      "prompt_cache_miss_tokens": 267697
+    },
+    "analysis": {
+      "prompt_tokens": 2313700,
+      "completion_tokens": 343541,
+      "total_tokens": 2657241,
+      "prompt_cache_hit_tokens": 930286,
+      "prompt_cache_miss_tokens": 1383414
+    },
+    "optimization": {
+      "prompt_tokens": 2496905,
+      "completion_tokens": 9235507,
+      "total_tokens": 11732412,
+      "prompt_cache_hit_tokens": 759417,
+      "prompt_cache_miss_tokens": 1737488
+    },
+    "memory_distillation_facts_v1": {
+      "prompt_tokens": 5941336,
+      "completion_tokens": 938508,
+      "total_tokens": 6879844,
+      "prompt_cache_hit_tokens": 40960,
+      "prompt_cache_miss_tokens": 5900376
+    },
+    "memory_selection_facts_v2": {
+      "prompt_tokens": 5993817,
+      "completion_tokens": 1246077,
+      "total_tokens": 7239894,
+      "prompt_cache_hit_tokens": 2139392,
+      "prompt_cache_miss_tokens": 3854425
+    }
+  },
+  "terminal_events_missing_usage": 0,
+  "summed_logical_elapsed_s": 91125.1605824437,
+  "transport_attempts_started": 2225,
+  "http_requests_started": 2225,
+  "transport_calls_without_terminal_event": [],
+  "transport_calls_finished": 2209,
+  "local_response_cache_hits": 292,
+  "local_response_cache_misses": 2209,
+  "scope": "Observed events only. Failed or interrupted calls may incur unreported billed tokens. Summed parallel latency is not wall time. Provider prompt-cache tokens differ from local response replay. Cache original_usage is not added to paid usage.",
+  "primary_token_budget_policy": {
+    "historical_limit": null,
+    "effective_limit": null,
+    "token_auto_stop_enabled": false,
+    "unique_primary_outcomes_limit": 400
+  },
+  "branch_and_memory_usage": {
+    "memory_distillation": {
+      "logical_calls": 160,
+      "observed_tokens": 6879844
+    },
+    "memory_off": {
+      "logical_calls": 512,
+      "observed_tokens": 6163675
+    },
+    "memory_on": {
+      "logical_calls": 417,
+      "observed_tokens": 4644375
+    },
+    "memory_selection": {
+      "logical_calls": 158,
+      "observed_tokens": 7239894
+    },
+    "shared": {
+      "logical_calls": 962,
+      "observed_tokens": 12335089
+    }
+  },
+  "source_ledger_sha256": "54e5659e698aa42709cf25f5e6faa597eeff54f2f9f8924b399741a56772ff7a",
+  "publication_scope": "Summary of the observed ledger. Machine-local path inventories and raw provider events are retained with the original run."
+}

@@ -1,0 +1,566 @@
+{
+  "utc": "2026-11-29T21:26:45.890884+00:00",
+  "plan_sha256": "dd8af9e341d2a6bb9b75ce73b8ed1c9014f36455d8b328f3f35856a04a8ebe2d",
+  "launch_sha256": "09803c24a34397552ed169b45bb452d7edcc5f513e24d5d56dc675658d8c246b",
+  "valid_outcomes": 48,
+  "pairs": [
+    {
+      "seed": 241110,
+      "task": 2,
+      "block": "F1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/002_2_Standard_matrix_multiplication_/protected_continuation/decision.json",
+      "decision_sha256": "8bd032bc44ebfbb5421c384fb529daa2778849389b83a428374e2f057805d920"
+    },
+    {
+      "seed": 241110,
+      "task": 55,
+      "block": "F1",
+      "valid": true,
+      "memory_over_blank_retained": 0.9997408812278745,
+      "retained_on": 0.9626466012574242,
+      "retained_off": 0.9628961057140212,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/055_55_conv_standard_2D__asymmetric_input__square_kernel/protected_continuation/decision.json",
+      "decision_sha256": "3a51cae9a5037bebf325aeb37adf7baf2008c0f2400d488a7649319613ef4314"
+    },
+    {
+      "seed": 241110,
+      "task": 89,
+      "block": "F1",
+      "valid": true,
+      "memory_over_blank_retained": 0.9998839953769596,
+      "retained_on": 0.9968208744626952,
+      "retained_off": 0.9969365237083232,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/089_89_cumsum/protected_continuation/decision.json",
+      "decision_sha256": "b6c7f0ae84bf501f7908781f03a7a76b6b668d4c864de1f2d21c8c1eafca2d38"
+    },
+    {
+      "seed": 241110,
+      "task": 6,
+      "block": "H1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/006_6_Matmul_with_large_K_dimension_/protected_continuation/decision.json",
+      "decision_sha256": "2b6d8813e0baf12c9d063329318f3a41b66e30073e41b102da3a6f459bfe101f"
+    },
+    {
+      "seed": 241110,
+      "task": 50,
+      "block": "H1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/050_50_conv_standard_2D__square_input__square_kernel/protected_continuation/decision.json",
+      "decision_sha256": "f2047c4ab3545197aecdd631f3e424385c0d544835e6acbac818747d52e6d058"
+    },
+    {
+      "seed": 241110,
+      "task": 91,
+      "block": "H1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {
+        "sum_ffde832b6f2ba5d3": [
+          89
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/091_91_cumsum_reverse/protected_continuation/decision.json",
+      "decision_sha256": "c0766de1ecb31aa18db527674e18c621252e899834c1a513678bc7dbe77b48a4"
+    },
+    {
+      "seed": 241110,
+      "task": 8,
+      "block": "F2",
+      "valid": true,
+      "memory_over_blank_retained": 0.9686776380062996,
+      "retained_on": 0.9686776380062996,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {
+        "task_0d20885b682242feb8ccd8065060794b": [
+          2
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/008_8_Matmul_with_irregular_shapes_/protected_continuation/decision.json",
+      "decision_sha256": "0ad499872cbbb969a1ee87737720ec09b64f23cdb9d47f858bbb6f29d26d0a18"
+    },
+    {
+      "seed": 241110,
+      "task": 56,
+      "block": "F2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0679684079449827,
+      "retained_on": 1.0,
+      "retained_off": 0.936357286002711,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {
+        "task_0d20885b682242feb8ccd8065060794b": [
+          2
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/056_56_conv_standard_2D__asymmetric_input__asymmetric_kernel/protected_continuation/decision.json",
+      "decision_sha256": "54618f0d40b663a01509ea9cb3092341d6203dab2bfd75e5f312548ec5d90cd2"
+    },
+    {
+      "seed": 241110,
+      "task": 92,
+      "block": "F2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {
+        "sum_ffde832b6f2ba5d3": [
+          89
+        ]
+      },
+      "exposed_attempts": 2,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/092_92_cumsum_exclusive/protected_continuation/decision.json",
+      "decision_sha256": "d42a409a730a5382402454e7dfbde8b7bf837e432cd4997bfe24de99856578dd"
+    },
+    {
+      "seed": 241110,
+      "task": 1,
+      "block": "H2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [
+        "sum_4ab0f6b79aa314b1"
+      ],
+      "delivered_sources": {
+        "sum_4ab0f6b79aa314b1": [
+          8
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/001_1_Square_matrix_multiplication_/protected_continuation/decision.json",
+      "decision_sha256": "8756dff6971c21ca2ebf4bf507b22af56b68609665725662703f9c31827b7058"
+    },
+    {
+      "seed": 241110,
+      "task": 80,
+      "block": "H2",
+      "valid": true,
+      "memory_over_blank_retained": 0.9797752800231923,
+      "retained_on": 0.9797752800231923,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {
+        "sum_4ab0f6b79aa314b1": [
+          8
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/080_80_conv_standard_2D_square_input_asymmetric_kernel___dilated____padded__/protected_continuation/decision.json",
+      "decision_sha256": "365ed6b9cd278e928fc7771ebbecc4b62a05e1751337bf02cb1a167fdc6f5c1d"
+    },
+    {
+      "seed": 241110,
+      "task": 93,
+      "block": "H2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0035001207919192,
+      "retained_on": 1.0,
+      "retained_off": 0.9965120873237594,
+      "eligible_source_ids_delivered": [
+        "sum_ffde832b6f2ba5d3"
+      ],
+      "delivered_sources": {
+        "sum_ffde832b6f2ba5d3": [
+          89
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241110_paired/kernels/093_93_masked_cumsum/protected_continuation/decision.json",
+      "decision_sha256": "d57147dc1094a1b23ce6d598d170a373c0212a5b81e296a3e4f5c28c589503c8"
+    },
+    {
+      "seed": 241111,
+      "task": 2,
+      "block": "F1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/002_2_Standard_matrix_multiplication_/protected_continuation/decision.json",
+      "decision_sha256": "d7e01d1bebe8c4b3a7168cde07bf8a0ab09d0e927aab3d379d8718595cb02542"
+    },
+    {
+      "seed": 241111,
+      "task": 55,
+      "block": "F1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/055_55_conv_standard_2D__asymmetric_input__square_kernel/protected_continuation/decision.json",
+      "decision_sha256": "7fe0e8e7cc7a6e3a63fefeae150e3a6fa28e15627be0650d076e2e666f643a37"
+    },
+    {
+      "seed": 241111,
+      "task": 89,
+      "block": "F1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/089_89_cumsum/protected_continuation/decision.json",
+      "decision_sha256": "d575cecc3db8f7d8d487f6c6126b4933f8754d03d488a6cfe3c1a726a8c950bc"
+    },
+    {
+      "seed": 241111,
+      "task": 6,
+      "block": "H1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {
+        "sum_1119be625188ac13": [
+          2
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/006_6_Matmul_with_large_K_dimension_/protected_continuation/decision.json",
+      "decision_sha256": "fc23ce677a4365b6e59dc2f74a4f3eb3b680c492902bd78dbe592f10a57aecff"
+    },
+    {
+      "seed": 241111,
+      "task": 50,
+      "block": "H1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0014957874013017,
+      "retained_on": 0.7884717250192746,
+      "retained_off": 0.7872941004227432,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/050_50_conv_standard_2D__square_input__square_kernel/protected_continuation/decision.json",
+      "decision_sha256": "5914a31188bcb8c33f5093eae65af17efbce1beae182cd8a2d52e392ae5d1ce9"
+    },
+    {
+      "seed": 241111,
+      "task": 91,
+      "block": "H1",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/091_91_cumsum_reverse/protected_continuation/decision.json",
+      "decision_sha256": "7caccbff3859fbe26c7fc6ae147d4a2f339b60c4339fdea4ba0d0619617a7286"
+    },
+    {
+      "seed": 241111,
+      "task": 8,
+      "block": "F2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {
+        "sum_1119be625188ac13": [
+          2
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_match_attempts": 1,
+      "exact_matches": [
+        {
+          "round": 2,
+          "source_ids": [
+            "sum_1119be625188ac13"
+          ],
+          "valid": true,
+          "internal_improvement_pct": -4.132484017383235
+        }
+      ],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/008_8_Matmul_with_irregular_shapes_/protected_continuation/decision.json",
+      "decision_sha256": "410a85674cd21a837ce06215b0ef21f55304a9b5e898e75f7579ddbca28f3a95"
+    },
+    {
+      "seed": 241111,
+      "task": 56,
+      "block": "F2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0340022734324372,
+      "retained_on": 1.0,
+      "retained_off": 0.96711586201879,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/056_56_conv_standard_2D__asymmetric_input__asymmetric_kernel/protected_continuation/decision.json",
+      "decision_sha256": "c51e5ee1cb606e0326733d0e922e79dd67bffc107a3a3f2e1b034e55ad7f5253"
+    },
+    {
+      "seed": 241111,
+      "task": 92,
+      "block": "F2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {
+        "task_e9aeb9eaf7ce41aa8cb0c4a3fb17a8a7": [
+          89
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/092_92_cumsum_exclusive/protected_continuation/decision.json",
+      "decision_sha256": "a1fe583af97e1ca7598ad345ca6e818994d7df3f472519650fcb82453fa52320"
+    },
+    {
+      "seed": 241111,
+      "task": 1,
+      "block": "H2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0063229923737513,
+      "retained_on": 0.9908794809686469,
+      "retained_off": 0.9846535242440643,
+      "eligible_source_ids_delivered": [
+        "sum_1119be625188ac13",
+        "sum_e932827e42b67783"
+      ],
+      "delivered_sources": {
+        "sum_1119be625188ac13": [
+          2
+        ],
+        "sum_e932827e42b67783": [
+          8
+        ]
+      },
+      "exposed_attempts": 2,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/001_1_Square_matrix_multiplication_/protected_continuation/decision.json",
+      "decision_sha256": "f95ba243be2e912c9a533f5e8595295eb595ce9256b779c05cc7e61dcabf04c0"
+    },
+    {
+      "seed": 241111,
+      "task": 80,
+      "block": "H2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [],
+      "delivered_sources": {},
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/080_80_conv_standard_2D_square_input_asymmetric_kernel___dilated____padded__/protected_continuation/decision.json",
+      "decision_sha256": "259359904d4d7b1f23b48e7bf2a3ff3a131f33bdd87497304c58d72829bedd71"
+    },
+    {
+      "seed": 241111,
+      "task": 93,
+      "block": "H2",
+      "valid": true,
+      "memory_over_blank_retained": 1.0,
+      "retained_on": 1.0,
+      "retained_off": 1.0,
+      "eligible_source_ids_delivered": [
+        "task_5e76dca53d1b4a7aa8cde04d9ec550d0"
+      ],
+      "delivered_sources": {
+        "task_5e76dca53d1b4a7aa8cde04d9ec550d0": [
+          92
+        ]
+      },
+      "exposed_attempts": 1,
+      "exact_matches": [],
+      "decision_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/experiments/s241111_paired/kernels/093_93_masked_cumsum/protected_continuation/decision.json",
+      "decision_sha256": "c01d040b0afff87f4a25621a19a9d7026bde6c0e85af6fc41991d8fb641cbff0"
+    }
+  ],
+  "H2_valid_pairs": 6,
+  "H2_GMR": 0.9982290792736497,
+  "H2_GMR_by_seed": {
+    "241110": 0.994369898731502,
+    "241111": 1.0021032374156582
+  },
+  "H2_two_seed_latency_candidates": [],
+  "result_gate_passed": false,
+  "primary_release": false,
+  "f2_exact_matches": 1,
+  "h2_exact_matches": 0,
+  "validated_prior_boundaries": [
+    {
+      "seed": 241111,
+      "H_target": 1,
+      "prior_target": 8,
+      "sources": [
+        2
+      ],
+      "source_id": "sum_1119be625188ac13",
+      "in_optimizer_context": true,
+      "query_sha256": "755a0dd34c636e4b998629f90071aee3981043fe30449c7c5c6c539906b8f0c0",
+      "measurement": {
+        "available": true,
+        "method": "optimizer_internal_do_bench",
+        "parent_relative": true,
+        "time_before_ms": 35.88044738769531,
+        "time_after_ms": 37.36320114135742,
+        "local_speedup": 0.960315,
+        "note": "parent-relative; not comparable to the project evaluator's torch.compile speedup; reference is the measured optimizer incumbent; source diff uses the input to code generation",
+        "reference_candidate_sha256": "906aee654928f2c474e4b254f02ba10f0323998172120059147ddda17b0dd676"
+      }
+    },
+    {
+      "seed": 241111,
+      "H_target": 1,
+      "prior_target": 8,
+      "sources": [
+        2
+      ],
+      "source_id": "sum_1119be625188ac13",
+      "in_optimizer_context": true,
+      "query_sha256": "ac411233dd0fffabb7e290576967d6ffadb43b6134589fbdc341708d53171dc6",
+      "measurement": {
+        "available": true,
+        "method": "optimizer_internal_do_bench",
+        "parent_relative": true,
+        "time_before_ms": 35.88044738769531,
+        "time_after_ms": 37.36320114135742,
+        "local_speedup": 0.960315,
+        "note": "parent-relative; not comparable to the project evaluator's torch.compile speedup; reference is the measured optimizer incumbent; source diff uses the input to code generation",
+        "reference_candidate_sha256": "906aee654928f2c474e4b254f02ba10f0323998172120059147ddda17b0dd676"
+      }
+    },
+    {
+      "seed": 241111,
+      "H_target": 80,
+      "prior_target": 8,
+      "sources": [
+        2
+      ],
+      "source_id": "sum_1119be625188ac13",
+      "in_optimizer_context": false,
+      "query_sha256": "1c7d5f57e78e248eb9c100eacc6cbbc570ea501ff5fca14a750f147b7ec0c8bd",
+      "measurement": {
+        "available": true,
+        "method": "optimizer_internal_do_bench",
+        "parent_relative": true,
+        "time_before_ms": 35.88044738769531,
+        "time_after_ms": 37.36320114135742,
+        "local_speedup": 0.960315,
+        "note": "parent-relative; not comparable to the project evaluator's torch.compile speedup; reference is the measured optimizer incumbent; source diff uses the input to code generation",
+        "reference_candidate_sha256": "906aee654928f2c474e4b254f02ba10f0323998172120059147ddda17b0dd676"
+      }
+    },
+    {
+      "seed": 241111,
+      "H_target": 80,
+      "prior_target": 8,
+      "sources": [
+        2
+      ],
+      "source_id": "sum_1119be625188ac13",
+      "in_optimizer_context": false,
+      "query_sha256": "250859234d0ef1039a169922285c12591546deed830ff3a335500522ca9d0536",
+      "measurement": {
+        "available": true,
+        "method": "optimizer_internal_do_bench",
+        "parent_relative": true,
+        "time_before_ms": 35.88044738769531,
+        "time_after_ms": 37.36320114135742,
+        "local_speedup": 0.960315,
+        "note": "parent-relative; not comparable to the project evaluator's torch.compile speedup; reference is the measured optimizer incumbent; source diff uses the input to code generation",
+        "reference_candidate_sha256": "906aee654928f2c474e4b254f02ba10f0323998172120059147ddda17b0dd676"
+      }
+    },
+    {
+      "seed": 241111,
+      "H_target": 93,
+      "prior_target": 8,
+      "sources": [
+        2
+      ],
+      "source_id": "sum_1119be625188ac13",
+      "in_optimizer_context": false,
+      "query_sha256": "6ceb919b3f1ec83bab7d2c5535c8588d95f815babdf5d923824f34d83ffa754e",
+      "measurement": {
+        "available": true,
+        "method": "optimizer_internal_do_bench",
+        "parent_relative": true,
+        "time_before_ms": 35.88044738769531,
+        "time_after_ms": 37.36320114135742,
+        "local_speedup": 0.960315,
+        "note": "parent-relative; not comparable to the project evaluator's torch.compile speedup; reference is the measured optimizer incumbent; source diff uses the input to code generation",
+        "reference_candidate_sha256": "906aee654928f2c474e4b254f02ba10f0323998172120059147ddda17b0dd676"
+      }
+    },
+    {
+      "seed": 241111,
+      "H_target": 93,
+      "prior_target": 8,
+      "sources": [
+        2
+      ],
+      "source_id": "sum_1119be625188ac13",
+      "in_optimizer_context": false,
+      "query_sha256": "930ea65f7ea2b7d4ab3966785fcae4da067038a7596118effa769bd1469a0263",
+      "measurement": {
+        "available": true,
+        "method": "optimizer_internal_do_bench",
+        "parent_relative": true,
+        "time_before_ms": 35.88044738769531,
+        "time_after_ms": 37.36320114135742,
+        "local_speedup": 0.960315,
+        "note": "parent-relative; not comparable to the project evaluator's torch.compile speedup; reference is the measured optimizer incumbent; source diff uses the input to code generation",
+        "reference_candidate_sha256": "906aee654928f2c474e4b254f02ba10f0323998172120059147ddda17b0dd676"
+      }
+    }
+  ],
+  "interpretation": "The feedback path captured a matched failed F2 edit and exposed it at H2. No H2 edit met the replicated benefit screen."
+}

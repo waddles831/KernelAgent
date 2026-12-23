@@ -1,0 +1,205 @@
+{
+  "utc": "2026-11-19T00:35:47.128935+00:00",
+  "decision": "RULE_ADOPTED_NO_EXTRA_GAIN_OVER_CONTROL",
+  "seed": 241173,
+  "task_ids": [
+    53,
+    49
+  ],
+  "source_returncode": 0,
+  "target_returncode": 0,
+  "controller_error": null,
+  "source_qualification": {
+    "status": "verified_within_observed_conditions",
+    "rule": {
+      "kind": "value-extrema-template-v1",
+      "workload": {
+        "dtype": "torch.float32",
+        "axis": 1,
+        "extents": [
+          4096,
+          4095
+        ]
+      },
+      "source_operator": "min",
+      "source_kernel": "import torch\nimport triton\nimport triton.language as tl\n\n\n@triton.jit\ndef _min_reduce_kernel(\n    x_ptr,                 # input viewed as (OUTER, R, INNER)\n    out_ptr,               # output viewed as (OUTER, INNER)\n    R,                     # reduction length\n    INNER,                 # product of dims after the reduction axis\n    stride_o,              # element stride between OUTER rows\n    stride_r,              # element stride between reduced elements\n    BLOCK_INNER: tl.constexpr,\n    ROWS: tl.constexpr,\n):\n    pid_o = tl.program_id(0)\n    pid_i = tl.program_id(1)\n\n    offs_i = pid_i * BLOCK_INNER + tl.arange(0, BLOCK_INNER)\n    mask_i = offs_i < INNER\n\n    # int64 base to stay safe near the 2^31-element boundary\n    base = x_ptr + pid_o.to(tl.int64) * stride_o + offs_i\n\n    acc = tl.full((BLOCK_INNER,), float(\"inf\"), dtype=tl.float32)\n\n    offs_r0 = tl.arange(0, ROWS)\n    # Deeper software pipelining with a small tile keeps the shared-memory\n    # staging buffer compact so occupancy stays high while cp.async keeps\n    # many load requests in flight (memory-bound streaming reduction).\n    for r0 in tl.range(0, R, ROWS, num_stages=4):\n        offs_r = r0 + offs_r0\n        mask_r = offs_r < R\n        ptrs = base + offs_r[:, None] * stride_r\n        mask = mask_r[:, None] & mask_i[None, :]\n        # .cg bypasses L1 for the streamed, non-reused data, relieving the\n        # saturated L1 path and letting the load stream flow via L2.\n        vals = tl.load(ptrs, mask=mask, other=float(\"inf\"), cache_modifier=\".cg\")\n        # With columns mapped to threads, this axis-0 reduction is a pure\n        # per-thread register reduction (no cross-lane / shared reduction).\n        acc = tl.minimum(acc, tl.min(vals, axis=0))\n\n    tl.store(\n        out_ptr + pid_o.to(tl.int64) * INNER + offs_i,\n        acc.to(out_ptr.dtype.element_ty),\n        mask=mask_i,\n    )\n\n\ndef kernel_function(x, dim=1):\n    assert isinstance(x, torch.Tensor), \"kernel_function expects a torch.Tensor\"\n    assert x.is_floating_point(), \"reference op expects a floating point tensor\"\n\n    ndim = x.dim()\n    if dim < 0:\n        dim += ndim\n    assert 0 <= dim < ndim, f\"invalid reduction dim {dim} for {ndim}-D tensor\"\n    assert x.numel() > 0, \"empty input is not supported by the reference op\"\n\n    if not x.is_contiguous():\n        x = x.contiguous()\n\n    shape = list(x.shape)\n    R = shape[dim]\n    OUTER = 1\n    for s in shape[:dim]:\n        OUTER *= s\n    INNER = 1\n    for s in shape[dim + 1:]:\n        INNER *= s\n\n    out_shape = shape[:dim] + shape[dim + 1:]\n    out = torch.empty(out_shape, device=x.device, dtype=x.dtype)\n\n    stride_r = INNER\n    stride_o = R * INNER\n\n    BLOCK_INNER = 256\n    ROWS = 4\n\n    grid = (OUTER, triton.cdiv(INNER, BLOCK_INNER))\n    _min_reduce_kernel[grid](\n        x, out,\n        R, INNER,\n        stride_o, stride_r,\n        BLOCK_INNER=BLOCK_INNER,\n        ROWS=ROWS,\n        num_warps=8,\n    )\n    return out"
+    },
+    "audit": {
+      "status": "verified_within_observed_conditions",
+      "reliable_gain_established": true,
+      "condition_sha256": "278cd3af21a879eb8d4213b59adbf996a9216fdf6cb596e32d99649cc25a6119",
+      "independent_sessions": 3,
+      "lower_speedup_bound": 1.0636085048685768,
+      "reasons": [],
+      "timing_contract_origin": "semantic-v3",
+      "repeat_evidence": [
+        {
+          "artifact": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/kernels/053_53_Min_reduction_over_a_dimension/rule_qualification/session_0.json",
+          "sha256": "7c327106efedd31b8dedf9123cd34b127a35b26ed1fa1b9ecb137e03a975e4b0"
+        },
+        {
+          "artifact": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/kernels/053_53_Min_reduction_over_a_dimension/rule_qualification/session_1.json",
+          "sha256": "2a64024b9cbeb4bb4a1205aa3790bcc27c7e3bcf510e8463d9a044610367c52d"
+        },
+        {
+          "artifact": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/kernels/053_53_Min_reduction_over_a_dimension/rule_qualification/session_2.json",
+          "sha256": "64a934c82c79d78b875449e22155238ba70197aa3f7b248beef108c2785f6a4d"
+        }
+      ],
+      "scope": "Exact implementation pair and observed condition only; no universal mechanism claim"
+    },
+    "source_profile": {
+      "metrics": {
+        "dram_pct": 56.31,
+        "barrier_pct": 37.62,
+        "long_scoreboard_pct": 2.74
+      },
+      "kernel_sha256": "50e515d0fe51c8e39d2711cd478d3f676129560de2467cb0b8f4424a4e9f0433",
+      "evidence": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/logs/053_53_Min_reduction_over_a_dimension/optimization/optimization_attempts.jsonl"
+    }
+  },
+  "target_gate": {
+    "rule_kind": "value-extrema-template-v1",
+    "experience_id": "d0fc2ef6215b6e4b2fe8abacde3366df4da72813f517b9dc61d48c7475338482",
+    "memory_version": "3b8bfe596782522f"
+  },
+  "target_comparison": {
+    "task_id": 49,
+    "snapshot_version": "3b8bfe596782522f",
+    "source_task_id": 53,
+    "experience_id": "d0fc2ef6215b6e4b2fe8abacde3366df4da72813f517b9dc61d48c7475338482",
+    "source_profile": {
+      "metrics": {
+        "dram_pct": 56.31,
+        "barrier_pct": 37.62,
+        "long_scoreboard_pct": 2.74
+      },
+      "kernel_sha256": "50e515d0fe51c8e39d2711cd478d3f676129560de2467cb0b8f4424a4e9f0433",
+      "evidence": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/logs/053_53_Min_reduction_over_a_dimension/optimization/optimization_attempts.jsonl"
+    },
+    "target_profile": {
+      "metrics": {
+        "dram_pct": 56.31,
+        "barrier_pct": 37.61,
+        "long_scoreboard_pct": 2.74
+      },
+      "kernel_sha256": "768c4130b044ed770b8f0960f0b9d93ea387bcb283268b760822358d1d5c9eb3",
+      "evidence": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/logs/049_49_Max_reduction_over_a_dimension/optimization/optimization_attempts.jsonl"
+    },
+    "noise_log_bound": 0.00216071106379756,
+    "adoption_log_threshold": 0.00432142212759512,
+    "retained_ratios": {
+      "memory": 0.9418588079024869,
+      "control": 0.9302898135623181
+    },
+    "memory_reduction_vs_control": -0.012435903491051059,
+    "arms": {
+      "control": {
+        "correct": true,
+        "measurement": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/kernels/049_49_Max_reduction_over_a_dimension/verified_rule_comparison/control.json",
+        "ratio": 0.9302898135623181,
+        "adopted": true
+      },
+      "memory": {
+        "correct": true,
+        "measurement": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/kernels/049_49_Max_reduction_over_a_dimension/verified_rule_comparison/memory.json",
+        "ratio": 0.9418588079024869,
+        "adopted": true
+      }
+    },
+    "branch_evidence": {
+      "control": {
+        "metadata": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/kernels/049_49_Max_reduction_over_a_dimension/verified_rule_comparison/control_metadata.json",
+        "start_sha256": "431e985bb1872986fc6c242a8fbefc97ac2e16e8296a32a6b98210faea178f65",
+        "status": "completed",
+        "start_internal_ms": 11.814741293589273,
+        "best_internal_ms": 11.026602745056152,
+        "finalist_sha256": "9aacfdb81d82c6a9dc641c9a00d46759cde679ce7e8c194abb81b031d460a9b4"
+      },
+      "memory": {
+        "metadata": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/kernels/049_49_Max_reduction_over_a_dimension/verified_rule_comparison/memory_metadata.json",
+        "start_sha256": "38ae54194f8fac0f2cbe832164e88ec6dd5971023b7475fa95a5e409ab445dc3",
+        "status": "completed",
+        "start_internal_ms": 11.552597363789877,
+        "best_internal_ms": 11.146386555262975,
+        "finalist_sha256": "142016eed3729c74431db833f1f2f9324d3e4d42f62ec9f6dff57069cdd1edad"
+      }
+    },
+    "memory_adopted": true
+  },
+  "memory_source_task_ids": [
+    53
+  ],
+  "run": "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched",
+  "main_release": false,
+  "cost": {
+    "logical_calls_with_terminal_events": 18,
+    "terminal_statuses": {
+      "completed": 18
+    },
+    "calls_by_phase": {
+      "analysis": 5,
+      "optimization": 6,
+      "reflexion": 6,
+      "memory_distillation_facts_v1": 1
+    },
+    "observed_usage": {
+      "prompt_tokens": 76528,
+      "completion_tokens": 114437,
+      "total_tokens": 190965,
+      "prompt_cache_hit_tokens": 7040,
+      "prompt_cache_miss_tokens": 69488
+    },
+    "observed_usage_by_phase": {
+      "analysis": {
+        "prompt_tokens": 28344,
+        "completion_tokens": 4189,
+        "total_tokens": 32533,
+        "prompt_cache_hit_tokens": 1024,
+        "prompt_cache_miss_tokens": 27320
+      },
+      "optimization": {
+        "prompt_tokens": 19021,
+        "completion_tokens": 99045,
+        "total_tokens": 118066,
+        "prompt_cache_hit_tokens": 5760,
+        "prompt_cache_miss_tokens": 13261
+      },
+      "reflexion": {
+        "prompt_tokens": 2896,
+        "completion_tokens": 4697,
+        "total_tokens": 7593,
+        "prompt_cache_hit_tokens": 0,
+        "prompt_cache_miss_tokens": 2896
+      },
+      "memory_distillation_facts_v1": {
+        "prompt_tokens": 26267,
+        "completion_tokens": 6506,
+        "total_tokens": 32773,
+        "prompt_cache_hit_tokens": 256,
+        "prompt_cache_miss_tokens": 26011
+      }
+    },
+    "terminal_events_missing_usage": 0,
+    "summed_logical_elapsed_s": 881.2520207967609,
+    "transport_attempts_started": 18,
+    "http_requests_started": 18,
+    "transport_calls_without_terminal_event": [],
+    "transport_calls_finished": 18,
+    "local_response_cache_hits": 1,
+    "local_response_cache_misses": 18,
+    "scope": "Observed events only. Failed or interrupted calls may incur unreported billed tokens. Summed parallel latency is not wall time. Provider prompt-cache tokens differ from local response replay. Cache original_usage is not added to paid usage.",
+    "input_sha256": {
+      "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/llm_request_events.jsonl": "2b6e1b985c4118c7337491bf88cf6e3f79972536f6a55fefbf3c87ffca13a330",
+      "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/llm_request_events_transport.jsonl": "b42b478c6845571cf07584f956f0b0a66c5bea2c6b52f0a5c4fd95dfa8661aed",
+      "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/llm_response_cache_events.jsonl": "c40cf4f65c939d081a9c5acf734bff8c572922ff91fbd22f0c839b1560a055c9",
+      "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/llm_distillation_events.jsonl": "8a61722dde91ba6723fac5306ea65549459417829ffea829c73bd91867311e3b",
+      "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/llm_distillation_events_transport.jsonl": "d1b9fb3a4894a5d1de842f44f8b986ef473a12edfbd2ba823297d074304c6e89",
+      "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched/llm_distillation_events.jsonl.cache.jsonl": "4fb5b4ae86f7cce6c86e666f98f7875c059897a6079b36ed3c9bc690abc2dc3b"
+    },
+    "run_dirs": [
+      "/data/root/work/KernelAgent-memory-v5-anchor/runs/source53_task49_profile_matched_20261118/experiments/s241173_source53_task49_profile_matched"
+    ],
+    "missing_logs": []
+  }
+}

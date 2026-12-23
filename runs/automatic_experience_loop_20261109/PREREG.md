@@ -1,0 +1,35 @@
+# Complete automatic-experience mechanism: prospective design
+
+Status: design fixed before new outcomes; NOT runtime-frozen or launchable. This is a new full-mechanism study, not recovery or continuation of medium/advisory/conditional probes. Their failures remain intact. No new GPU/model call has been made.
+
+## Question and treatment
+
+Does automatically distilled, accumulated cross-task experience improve later verified kernels beyond implementation cases, empty memory and shuffled hypothesis content, with O+ and NCU in every arm? Reuse existing mechanism-facts-v1, semantic selection, all-candidate context, blocked ingestion and task-local reflexions. Do not substitute a manually curated lesson or frozen single incumbent for the complete online treatment.
+
+Exactly60 outcomes: five arms × six tasks × two seeds. Arms: automatic (cases+distilled hypotheses+linked use history); cases-only (same retrieval/candidate protocol without distilled hypotheses); memory-off; independent memory-off null; shuffled hypotheses (owned earlier source material with permuted hypothesis/case association, provenance and intervention label retained). Shuffling must never turn LLM text into a measured fact or copy a target/future task into context. The implementation/control behavior must be reviewed before runtime freeze; this document does not authorize an improvised substitute control.
+
+## Schedule and leakage
+
+Seeds241125/241126, same order in all arms and seeds: F1[2,53] → H1[21] → F2[8,47] → H2[48]. Fk reads only complete earlier folds; commit entire Fk after evaluation, including failures. H21/H48 never enter memory. Stores start empty and remain arm-private; no archive import. Prior source material may have been historically exposed in development: held-out means within this trajectory, not globally unseen. plan.json fixes exact task hashes and opportunity edges based on semantics before outcomes. Eligibility is not predicted gain. H21 has no registered related edge; do not relabel it after results.
+
+## Equal opportunities and candidate failure
+
+Three independent candidates in every arm, advisory context applied to all; two task-local O+ rounds, same NCU/precision/evaluation protocol. Memory never replaces a candidate slot. Correctness-tested incumbent is retained when an optimization proposal is invalid, slow, rejected or truncated. Such proposals count in failure rates, token costs and intention-to-treat performance; they do not stop other arms/tasks. An absent/invalid starting incumbent is missing coverage and cannot be assigned fictitious latency. Genuine infrastructure/cleanup errors require diagnosis; transient transport errors use bounded logged retries. No silent re-generation of scientific failures.
+
+## Prospective analysis and gate
+
+Report final-task correctness/coverage separately from proposal success. Report all60 outcomes, fold-specific paired latency, opportunity/no-opportunity contrast, held-out results, source retrieval→declaration→actual implementation→measured outcome, and costs. Do not promote self-report or AST similarity to causal fidelity.
+
+Null band B is the maximum absolute paired log-latency divergence of memory-off versus its independent null on the six opportunity task/seed cells, with all underlying pairs shown. This is an empirical screen, not calibrated statistical power. Missing pairs leave the screen unidentified. Resolve a target10% latency reduction only if B≤log(1/.90)/2; failure does not trigger more seeds/tasks. Analyze completed treatment data even when this gate fails, but make no efficacy claim.
+
+A positive development screen requires: all opportunity/held-out arm comparisons have valid final kernels; automatic/opportunity GMR≤.90 versus memory-off, cases-only and shuffled controls; same direction in both seeds; log advantage exceeds B against each control; benefit is greater on registered opportunity targets than H21, with H21 reported separately (one task is weak concentration evidence); related automatic hypotheses actually reach the target proposals and claimed adaptations are supported by code plus measurement, not declarations alone. F1 is a baseline check, not memory benefit. Report coverage and proposal failure differences without deleting failed attempts. Unrelated/equal-context exposure must be established; otherwise content-specific effect remains unidentified even if timing gates pass.
+
+Two small folds and three opportunity targets do NOT establish a learning-curve slope, population generalization or self-evolution. A pass warrants evaluating a powered primary design; it does not release400/560 or prove the strong claim. Full primary/controls need a separate prospective budget/power plan. A fail/unidentified result ends this bounded study with the failed requirement identified; no variant ladder, top-up, task exclusion or retroactive opportunity relabeling.
+
+## Resources and launch conditions
+
+GPU3 only, serial; max60 outcomes, a6M cumulative observed-token task-boundary stop threshold including failures/selection/distillation/retries, and24h task-boundary wall stop without extension. One already-running task may finish beyond a threshold; report any overshoot, launch no further task, and do not present boundary monitoring as per-request token reservation. Same-process durable stdout/stderr before detach. One source/config/runtime freeze and one admission after control implementation. External retries are bounded and recorded; unknown failed-attempt usage is disclosed. Auto-repair operational defects without hiding costs or replacing successful outcomes; any changed scientific treatment requires stopping and recording the deviation rather than resuming as unchanged. Sleep1h between observations of the same live process. No new worktree/helper framework/selector version.
+
+Shuffled association implementation: sort visible proposed source-task hypothesis sets by operator-family labels/task ID; choose a nonzero cyclic shift maximizing different-known-family assignments, first shift on ties. This is a bijection of source sets, not outcome selection. Original content, hypothesis IDs, fact citations and source-task identity are preserved. Fewer than two proposed source sets produces an explicit unavailable control, not a fabricated hypothesis. Intervention metadata is retained in delivery artifacts. No automatic promotion occurs.
+
+Prelaunch completion: replay now reopens exact schedule/owner/hash-bound snapshots, includes held-out delivery artifacts, and revalidates original shuffled hypothesis content. New blocked artifacts and provider logs use the actual run root. The pinned public tokenizer reports per-retrieval context size; actual API usage, including selector/distillation and failed calls, is counted separately. Independent null has a separate paired-response namespace. Controls are not assumed equal in realized tokens: report differences and withhold a content-specific claim when they cannot be separated. Do not label a cases-only surrogate automatic learning.

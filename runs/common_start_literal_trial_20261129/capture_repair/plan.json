@@ -1,0 +1,146 @@
+{
+  "utc": "2026-11-29T23:40:10.102966+00:00",
+  "runtime_commit": "4d47815f272df3bffe1e54176eee0be29e939e50",
+  "scope": "Two-fold check of exact target patch execution using source-paired evidence.",
+  "selection": "Three static L1 operator groups distinct in task membership from the previous two-fold check. L1 has historical exposure. Task selection used operator families and compatible ordinary archives. Previously measured task72 positive anchor is excluded.",
+  "blocks": {
+    "F1": [
+      16,
+      69,
+      34
+    ],
+    "H1": [
+      17,
+      75,
+      33
+    ],
+    "F2": [
+      9,
+      71,
+      35
+    ],
+    "H2": [
+      7,
+      78,
+      40
+    ]
+  },
+  "order": [
+    16,
+    69,
+    34,
+    17,
+    75,
+    33,
+    9,
+    71,
+    35,
+    7,
+    78,
+    40
+  ],
+  "seeds": [
+    241110,
+    241111
+  ],
+  "gpu_pairs": [
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      3
+    ]
+  ],
+  "opportunities": [
+    {
+      "group": "dense_matmul",
+      "H1_target": 17,
+      "H1_sources": [
+        16
+      ],
+      "H2_target": 7,
+      "H2_sources": [
+        16,
+        9
+      ]
+    },
+    {
+      "group": "transpose_conv2d",
+      "H1_target": 75,
+      "H1_sources": [
+        69
+      ],
+      "H2_target": 78,
+      "H2_sources": [
+        69,
+        71
+      ]
+    },
+    {
+      "group": "centered_normalization",
+      "H1_target": 33,
+      "H1_sources": [
+        34
+      ],
+      "H2_target": 40,
+      "H2_sources": [
+        34,
+        35
+      ]
+    }
+  ],
+  "stages": [
+    {
+      "stage": "F1H1",
+      "pause_after": 33,
+      "outcomes_cap": 24
+    },
+    {
+      "stage": "F2H2",
+      "pause_after": 40,
+      "outcomes_cap_total": 48
+    }
+  ],
+  "wall_cap_seconds_per_lane_per_stage": 14400,
+  "budget": "Two shared ordinary rounds with NCU, then one candidate in each arm, no refinements. Same correctness verification, repeated paired timing and reversion. Fresh model calls for all continuations.",
+  "treatment": "Only source transitions with two successful paired measurements can inform the applicability selector. M+ materializes one exact parent-bound patch. With no eligible patch the branch uses ordinary search. F commits at block boundaries, H is read-only and each seed starts with a private empty store.",
+  "interim_gate": "Require identical effective F1 requests and finalist code before any memory is available, no pipeline or budget defect, at least five of six valid H1 pairs, and absence of H1 paired GMR >=1.05 in both seeds. Ambiguous H1 can reach the second fold.",
+  "result_gate": "Report all 48 outcomes. Require at least five of six valid H2 pairs. A positive mechanism case needs a registered source, an exact verified edit, and at least 5% lower paired retained latency than blank in both seeds for one H2 target, plus direct repeated timing beyond the technical null. Report exposure scarcity and negative outcomes.",
+  "release": "Positive H2 evidence is conditional. An independent review of applicability and content controls is required before a main rerun.",
+  "inputs": {
+    "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_literal_trial_20261129/archived_starts.json": "f466f14cf5317d740a0c3e1cee648605ee8c85d621939f77b01c7c2975daddf5",
+    "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_literal_trial_20261129/capture_repair/configs/s241110_paired.json": "40b4ee4275787c787103667a55e191f384f2a4d03a528c64796051d74023f527",
+    "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_literal_trial_20261129/capture_repair/configs/s241111_paired.json": "5b736cfd0f12263461d9588ecd7880d48f208e1ea662797e6e500f46432dfc05"
+  },
+  "references": [
+    {
+      "path": "/data/root/work/KernelAgent-memory-v5-anchor/docs/ACCUMULATIVE_OPPORTUNITY_MAP_241109.json",
+      "sha256": "02dc4d4ef3d3f9faa8a9a0b1aa81fdcfcb0550bb0998ea46216bd071bf993d21"
+    },
+    {
+      "path": "/data/root/work/KernelAgent-memory-v5-anchor/docs/ACCUMULATIVE_SPLIT_241109.json",
+      "sha256": "6ee999f6ef5e5cbe070652a76b9224871a2a4f0802283a789ae168a2a75d4bce"
+    },
+    {
+      "path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/archived_common_start_baselines_20261124.json",
+      "sha256": "3b48701c7e96e8fbbb6d65f4630c9e2107a6aa24e93da67045f7d37ffe869133"
+    },
+    {
+      "path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_attributed_feedback_20261127/path_repair/F2_H2_REVIEW.json",
+      "sha256": "bb9a9a6fc776b9fa5c9ca15f59f1cc0240f938fc7a5616d009c0c015e333cfc0"
+    },
+    {
+      "path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_guarded_transfer_20261127/proposal_attribution/RESULTS.json",
+      "sha256": "4d4082c977a1c9f7ab9edf6260817b4e4c97fc1a3f9e875d27ab4342ad40b7e3"
+    }
+  ],
+  "repair_of": {
+    "plan_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_literal_trial_20261129/plan.json",
+    "plan_sha256": "fb601fc27ea889f35524506d50c129dc4db6cea2983b5d3f264ba101cc33aa5a",
+    "review_path": "/data/root/work/KernelAgent-memory-v5-anchor/runs/common_start_literal_trial_20261129/F1_H1_REVIEW.json",
+    "review_sha256": "632d11ab7ad7891a4e657cf92e26cadcc5db69f4d4976ebbed6004a14e25879e",
+    "scope": "Fresh empty-store rerun. Export the memory-on raw attempt in F1 collect-only mode. No change to task order, candidate cap, seed, control, source qualification, or gates."
+  }
+}
