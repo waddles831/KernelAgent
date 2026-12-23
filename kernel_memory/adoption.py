@@ -102,6 +102,11 @@ def report(text,delivery,*,assembled_prompt=None,worker_local_round_num=None,ret
     elif not candidate_available:status='not_generated';errors=[]
     elif not ids:status='not_applicable';errors=[]
     else:status=raw['status'];errors=raw['errors']
+    from kernel_memory.parent_relative import dispositions, binding_errors
+    proposal_errors = dispositions(raw.get('decision'), delivery.get('retrieved', [])) if ids and candidate_available else []
+    proposal_errors += binding_errors(delivery.get('retrieved', []), namespace_id=delivery.get('memory_namespace_id'), task_id=delivery.get('task_id'), parent_sha256=hashlib.sha256(parent_source.encode()).hexdigest() if parent_source else None)
+    if proposal_errors and status not in ('unavailable', 'not_generated'):
+        status='invalid';errors=sorted(set(errors+proposal_errors))
     inherited=[]
     for _,value in _declarations(parent_source)[0]:
         if isinstance(value,dict) and isinstance(value.get('items'),list):

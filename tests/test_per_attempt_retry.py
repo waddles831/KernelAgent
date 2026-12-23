@@ -60,6 +60,24 @@ def test_second_timeout_exhausts_after_two_cancellations(monkeypatch,tmp_path):
     assert p.last_transport_metadata()['status']=='retry_exhausted'
 
 
+@pytest.mark.parametrize('failure', ['timeout', 'status'])
+def test_explicit_single_attempt_never_resends_retryable_failure(monkeypatch,tmp_path,failure):
+    async def behavior(attempt):
+        if failure=='timeout':await asyncio.sleep(10)
+        response=httpx.Response(503,request=httpx.Request('POST','https://api.deepseek.com'))
+        raise openai.APIStatusError('transient',response=response,body=None)
+    sync,options,closed,received=client_factory(monkeypatch,tmp_path,behavior)
+    monkeypatch.setenv('KERNELAGENT_REQUEST_RETRY_POLICY','single-attempt-v1')
+    with pytest.raises((openai.APIStatusError,openai.APITimeoutError)):
+        p.create_completion(sync,{'messages':[]},.03)
+    assert len(options)==len(closed)==len(received)==1
+    meta=p.last_transport_metadata()
+    assert meta['max_attempts']==meta['http_requests_started']==meta['attempts_started']==1
+    assert meta['retry_policy']=='single-attempt-v1' and meta['sdk_max_retries']==0
+    assert not any(json.loads(line)['stage']=='retry_scheduled'
+                   for line in (tmp_path/'events_transport.jsonl').read_text().splitlines())
+
+
 @pytest.mark.parametrize('status',[400,401,403,404])
 def test_nonretryable_api_status_is_not_resent(monkeypatch,tmp_path,status):
     async def behavior(attempt):
@@ -88,6 +106,20 @@ def test_outer_cancellation_does_not_restart_request(monkeypatch,tmp_path):
     with pytest.raises(asyncio.CancelledError):p.create_completion(sync,{},.1)
     assert len(options)==1 and closed==[1]
     assert p.last_transport_metadata()['status']=='cancelled'
+
+
+def test_opted_in_server_error_holds_other_requests_without_retry(monkeypatch,tmp_path):
+    async def behavior(attempt):
+        response=httpx.Response(500,request=httpx.Request('POST','https://api.deepseek.com'))
+        raise openai.APIStatusError('server error',response=response,body=None)
+    sync,options,_,_=client_factory(monkeypatch,tmp_path,behavior)
+    hold=tmp_path/'transport_hold.json';monkeypatch.setenv('KERNELAGENT_TRANSPORT_HOLD_FILE',str(hold))
+    with pytest.raises(openai.APIStatusError):p.create_completion(sync,{},.1)
+    assert len(options)==1 and hold.exists()
+    assert json.loads(hold.read_text())['status_code']==500
+    with pytest.raises(RuntimeError,match='transport hold'):p.create_completion(sync,{},.1)
+    assert len(options)==1
+    assert p.last_transport_metadata()['attempts_started']==0
 
 
 def test_completed_empty_or_truncated_response_is_not_resampled(monkeypatch,tmp_path):

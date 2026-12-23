@@ -96,6 +96,22 @@ class MemoryConfig:
         return Path(self.store_dir).expanduser().resolve()
 
     def validate(self) -> None:
+        hypothesis_control = self.extra.get('hypothesis_control', 'linked')
+        if hypothesis_control not in ('linked', 'shuffled'):
+            raise ValueError('Unknown memory hypothesis control')
+        if hypothesis_control != 'linked' and (self.extra.get('distillation_protocol', 'off') == 'off'
+                or not self.extra.get('hypothesis_delivery', True) or self.protocol != 'quality-v5'
+                or self.normalized_mode() != 'continual'):
+            raise ValueError('Shuffled hypotheses require active owned automatic distillation/delivery')
+        evidence = self.extra.get('proposal_evidence_protocol', 'off')
+        if evidence not in ('off', 'parent-relative-v1'):
+            raise ValueError('Unknown proposal evidence protocol')
+        if evidence != 'off' and (self.extra.get('source_context_protocol') != 'complete-selected-v1'
+                or self.extra.get('semantic_selection_protocol') != 'semantic-applicability-v5'
+                or self.protocol != 'quality-v5' or self.normalized_mode() != 'continual'
+                or self.retrieval_policy != 'normal'
+                or type(self.prompt_budget_chars) is not int or self.prompt_budget_chars <= 0):
+            raise ValueError('Parent-relative evidence requires owned normal continual semantic-v5 complete context')
         if self.retrieval_policy not in ("normal","random","disabled"):
             raise ValueError("Unknown retrieval policy")
         if self.retrieval_policy != "normal" and self.protocol != "quality-v5":

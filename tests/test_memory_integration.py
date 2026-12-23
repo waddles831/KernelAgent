@@ -310,3 +310,79 @@ def test_memory_cli_report_and_snapshot(tmp_path: Path):
         == 0
     )
     assert MemoryStore(dest, read_only=True).read_version_info()["snapshot_label"] == "unit"
+
+
+def test_blocked_fold_snapshot_and_heldout_isolation(tmp_path, monkeypatch):
+    from kernelbench_runner.config import RunnerConfig
+    from kernelbench_runner import runner
+    from kernel_memory.ownership import initialize_run_memory
+    from kernel_memory.store import MemoryStore
+    from kernel_memory.integration import MemoryBridge
+    from kernelbench_runner.timed_generation import generation_context
+
+    config = RunnerConfig(experiment_name='blocked', memory_mode='continual',
+                          task_ids=[56, 51, 7, 20, 9], memory_folds=[[56, 51], [20]],
+                          memory_held_out_ids=[7, 9])
+    run = tmp_path / 'blocked'
+    run.mkdir()
+    initialize_run_memory(config, run)
+    store = MemoryStore(config.memory_dir, namespace_id=config.memory_namespace_id)
+    monkeypatch.setenv('KERNELAGENT_RUN_DIR', str(run))
+    monkeypatch.setenv('KERNELAGENT_MEMORY_NAMESPACE_ID', config.memory_namespace_id)
+    snapshots, pending = {}, []
+    before = runner._blocked_snapshot(store, run, snapshots)
+    monkeypatch.setattr(runner, '_ingest_task_memory',
+                        lambda **kw: store.append_task_results([{'task_id': kw['task_id']}]))
+    runner._blocked_ingest(config, 56, pending, {'task_id': 56})
+    assert store.read_task_results() == []
+    from scripts.monitor_l1_run import audit
+    monitoring = dict(task_ids=config.task_ids, memory_mode='continual',
+                      memory_dir=config.memory_dir, memory_folds=config.memory_folds,
+                      memory_held_out_ids=config.memory_held_out_ids, optimize=False)
+    record = {'task_id': 56, 'metadata': {'memory': {'mode': 'continual'}},
+              'evaluation_status': 'incorrect'}
+    assert audit([record], monitoring) is None  # No canonical file before fold commit.
+    assert runner._blocked_snapshot(store, run, snapshots) == before
+    runner._blocked_ingest(config, 51, pending, {'task_id': 51})
+    after = runner._blocked_snapshot(store, run, snapshots)
+    assert after['task_ids'] == [56, 51]
+    assert before['task_ids'] == []
+    assert before['path'] != after['path']
+    payload = runner._child_memory_payload(config.memory_config())
+    payload.update(store_dir=after['path'], blocked_snapshot=after,
+                   run_id='blocked', task_id=7)
+    bridge = MemoryBridge(payload)
+    assert bridge.store.read_only
+    assert bridge.prior_task_ids == frozenset({56, 51})
+    from kernel_memory.retrieval import retrieve_measured
+    _, stats = retrieve_measured(bridge.store, compatibility={}, task_features={},
+                                bottleneck_category='unknown', current_task_id=7,
+                                prior_task_ids=bridge.prior_task_ids)
+    assert stats['excluded_future_task'] == 0
+    _, legacy_stats = retrieve_measured(bridge.store, compatibility={}, task_features={},
+                                       bottleneck_category='unknown', current_task_id=7)
+    assert legacy_stats['excluded_future_task'] == 2
+    runner._blocked_ingest(config, 7, pending, {'task_id': 7})
+    assert [r['task_id'] for r in store.read_task_results()] == [56, 51]
+    assert pending == []
+    runner._blocked_ingest(config, 20, pending, {'task_id': 20})
+    runner._blocked_ingest(config, 9, pending, {'task_id': 9})
+    assert [r['task_id'] for r in store.read_task_results()] == [56, 51, 20]
+    from dataclasses import asdict
+    from scripts.audit_memory_v5 import query_view
+    view, prior = query_view(asdict(config), run,
+                             {'task_id': 7, 'memory_version': after['memory_version']}, store)
+    assert prior == frozenset({56, 51})
+    assert view.memory_version() == after['memory_version']
+    # Earlier snapshot remains immutable after the later fold commits.
+    assert MemoryBridge(payload).store.memory_version() == after['memory_version']
+    assert [generation_context(config, i, 'advice') for i in range(3)] == ['advice'] * 3
+    from pathlib import Path
+    path = Path(after['path']) / 'task_results.jsonl'
+    path.chmod(0o644)
+    path.write_text(path.read_text() + '\n')
+    import pytest
+    with pytest.raises(ValueError, match='snapshot changed'):
+        MemoryBridge(payload)
+    with pytest.raises(ValueError, match='snapshot hash mismatch'):
+        query_view(asdict(config), run, {'task_id': 7, 'memory_version': after['memory_version']}, store)

@@ -44,6 +44,7 @@ def test_empty_replies_change_next_round_prompt_and_export_only_new_attempt(tmp_
         assert 'last_reflexion' not in metrics
         attempt = metrics['last_attempt']
         assert attempt['failure_stage'] == 'generation'
+        assert attempt['parent_source'] == 'initial'  # Also retained without a memory bridge.
         assert not attempt['passed_verification']
         assert attempt['time_after_ms'] == 0
         assert 'no complete code' in attempt['error_message']

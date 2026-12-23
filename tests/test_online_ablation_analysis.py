@@ -86,3 +86,49 @@ def test_e2e_transfer_uses_transfer_targets(tmp_path):
     assert group['planned'] == 2
     assert group['valid'] == 0
     assert report['comparisons'][0]['joint_valid'] == 0
+
+
+def test_primary_estimator_uses_task_units_and_never_grants_strong_claim(tmp_path):
+    import math
+    root=Path(__file__).resolve().parents[1]
+    sp=root/'docs/ACCUMULATIVE_SPLIT_241109.json'
+    gp=root/'docs/ACCUMULATIVE_OPPORTUNITY_MAP_241109.json'
+    split=json.loads(sp.read_text());graph=json.loads(gp.read_text())['target_opportunities']
+    exposure={t:i/3 for i,b in enumerate([b for b in split['blocks'] if b['role']=='prequential']) for t in b['task_ids']}
+    runs=[]
+    for seed in (241110,241111):
+        for arm in ('memory_on','memory_off'):
+            name=f'{seed}_{arm}';run=tmp_path/'experiments'/name;run.mkdir(parents=True)
+            cp=tmp_path/(name+'.json');cp.write_text(json.dumps({'output_root':str(tmp_path/'experiments')}))
+            rr=[]
+            for t in split['task_order']:
+                # Synthetic fixture only, not a measured memory result.
+                advantage=.005+.02*exposure.get(t,1)+.01*graph[str(t)]['has_opportunity']
+                latency=10*(1.001 if seed==241111 else 1)*math.exp(-advantage if arm=='memory_on' else 0)
+                rr.append({'task_id':t,'correct':True,'evaluation_status':'passed','candidate_latency_ms':latency})
+            (run/'task_results.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rr))
+            runs.append({'name':name,'seed':seed,'arm':arm,'config':str(cp)})
+    (tmp_path/'plan.json').write_text(json.dumps({'version':'memory-v5-accumulative-staged-v2',
+        'runs':runs,'seeds':[241110,241111],'task_order':split['task_order'],'split':str(sp),'opportunity_map':str(gp)}))
+    result,flat=analyze(tmp_path,'accumulative_primary')
+    assert len(flat)==400 and result['complete'] and result['inference_ready']
+    assert result['beta']['estimate_log']==pytest.approx(.02)
+    assert result['gamma']['estimate_log']==pytest.approx(.01)
+    assert result['strong_self_evolution_proven'] is False
+    path=tmp_path/'experiments'/runs[0]['name']/'task_results.jsonl'
+    rr=[json.loads(l) for l in path.read_text().splitlines()];rr[0]['correct']=False
+    path.write_text(''.join(json.dumps(r)+'\n' for r in rr))
+    result,flat=analyze(tmp_path,'accumulative_primary')
+    assert result['complete'] and not result['inference_ready']
+    assert result['missing_or_failed_joint_tasks']==[split['task_order'][0]]
+
+
+def test_prepared_primary_cannot_launch_or_query_gpu_without_authorization(monkeypatch):
+    import scripts.run_memory_v5_full as driver
+    root=Path(__file__).resolve().parents[1]
+    batch=root/'runs/accumulative_primary_20261110'
+    monkeypatch.setattr(driver,'sample',lambda *a:pytest.fail('unapproved GPU admission'))
+    monkeypatch.setattr('sys.argv',['driver','--batch',str(batch)])
+    with pytest.raises(RuntimeError,match='budget/launch not approved'):
+        driver.main()
+    assert not (batch/'driver_launch.json').exists()

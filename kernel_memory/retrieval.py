@@ -266,10 +266,16 @@ def retrieve_measured(
     retrieval_seed: int = 42,
     query_nonce: str = "",
     semantic_pool: bool = False,
+    semantic_pool_protocol: str = "score-prefix-v1",
+    prior_task_ids: frozenset[int] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Return ``(items, stats)`` with bounded, ranked measured experience."""
     if retrieval_policy=='disabled':
         return [],{'retrieval_policy':'disabled','retrieval_basis':'disabled','total_candidates':0,'disabled_no_store_read':True}
+    if semantic_pool_protocol not in ('score-prefix-v1', 'final-and-change-v1'):
+        raise ValueError('Unknown semantic candidate pool protocol')
+    if semantic_pool_protocol != 'score-prefix-v1' and (not semantic_pool or retrieval_policy != 'normal'):
+        raise ValueError('Source contrasts require normal semantic candidate selection')
     state_excluded=0
     contract_excluded=0
     compat_key = compatibility.get("compatibility_key")
@@ -405,7 +411,11 @@ def retrieve_measured(
 
     filtered: list[dict[str, Any]] = []
     for item in candidates:
-        if (store.namespace_id or task_features.get("memory_protocol") in ("quality-v2", "quality-v3", "quality-v4", "quality-v5")) and any(
+        if prior_task_ids is not None and any(
+                t not in prior_task_ids or t == current_task_id for t in item.get('source_task_ids', [])):
+            stats['excluded_future_task'] += 1
+            continue
+        if prior_task_ids is None and (store.namespace_id or task_features.get("memory_protocol") in ("quality-v2", "quality-v3", "quality-v4", "quality-v5")) and any(
                 int(t) > int(current_task_id) for t in item.get("source_task_ids", []) if t is not None):
             stats["excluded_future_task"] += 1
             continue
@@ -502,6 +512,13 @@ def retrieve_measured(
                 if counts.get(task, 0)>=2:continue
                 selected.append(item);counts[task]=counts.get(task,0)+1
                 if len(selected)>=max_items:break
+            if semantic_pool_protocol == 'final-and-change-v1':
+                from kernel_memory.candidate_pool import source_contrasts
+                selected = source_contrasts(qualified, max_items)
+                stats['semantic_pool_protocol'] = semantic_pool_protocol
+                stats['pool_selected_source_ids'] = [i['source_id'] for i in selected]
+                stats['pool_omitted_source_ids'] = [i['source_id'] for i in qualified
+                    if i['source_id'] not in stats['pool_selected_source_ids']]
         stats['applicability_excluded']=len(deduped)-len(qualified)
         stats['diversity_excluded']=len(qualified)-len(selected)
     else:

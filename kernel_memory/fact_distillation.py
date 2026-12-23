@@ -22,8 +22,43 @@ def catalog(records):
     facts = []
     for row in records:
         roots = {key: row[key] for key in ('correctness_status', 'measurement',
-                 'candidate_latency_ms', 'baseline_latency_ms', 'task_speedup_vs_torch_compile')
+                 'candidate_latency_ms', 'baseline_latency_ms', 'task_speedup_vs_torch_compile',
+                 'memory_use_observation')
                  if key in row}
+        execution = row.get('source_execution')
+        if execution is not None:
+            expected = row.get('candidate_sha256') or (row.get('code_evidence') or {}).get('sha256')
+            if (row.get('candidate_origin') != 'qualified_memory_source'
+                    or execution.get('protocol') not in ('source-slot-v1', 'initial-source-slot-v1')
+                    or execution.get('source_sha256') != expected
+                    or execution.get('target_task_id') != row.get('task_id')
+                    or execution.get('memory_namespace_id') != row.get('memory_namespace_id')
+                    or type(execution.get('source_task_id')) is not int
+                    or execution['source_task_id'] >= row['task_id']):
+                raise ValueError('Executable source provenance mismatch')
+            if execution['protocol'] == 'initial-source-slot-v1' and (
+                    row.get('phase') != 'generation' or execution.get('phase') != 'generation'
+                    or execution.get('model_generated') is not False
+                    or execution.get('refinement_budget') != 0):
+                raise ValueError('Initial executable source provenance mismatch')
+            roots['candidate_origin'] = row['candidate_origin']
+            roots['source_execution'] = execution
+        resources = (row.get('code_evidence') or {}).get('compiler_resources')
+        if resources is not None:
+            expected = row.get('candidate_sha256') or (row.get('code_evidence') or {}).get('sha256')
+            if not expected or resources.get('source_sha256') != expected:
+                raise ValueError('Compiler resource fact source mismatch')
+            roots['code_evidence'] = {'compiler_resources': resources}
+        structure = (row.get('code_evidence') or {}).get('loop_structure')
+        if structure is not None:
+            expected = row.get('candidate_sha256') or (row.get('code_evidence') or {}).get('sha256')
+            if not expected or structure.get('source_sha256') != expected:
+                raise ValueError('Loop structure fact source mismatch')
+            roots.setdefault('code_evidence', {})['loop_structure'] = {
+                **{k:structure[k] for k in ('status','truncated') if k in structure},
+                'loops':[{**{k:r[k] for k in ('function','nesting_depth','iterator_expression') if k in r},
+                          **({'expression_truncated':True} if r.get('expression_truncated') else {})}
+                         for r in structure.get('loops',[])]}
         for key in ('before_state', 'after_state'):
             if isinstance(row.get(key), dict):
                 roots[key] = {k: row[key][k] for k in ('metrics', 'status', 'primary') if k in row[key]}
@@ -37,14 +72,64 @@ def catalog(records):
     return facts
 
 
-def evidence_packet(records, *, namespace_id, before_task_id):
+def evidence_packet(records, *, namespace_id, before_task_id, max_prompt_chars=120000):
+    records = list(records)
     packet = core.evidence_packet(records, namespace_id=namespace_id, before_task_id=before_task_id)
     packet['version'] = VERSION
     packet['fact_catalog'] = catalog(packet['records'])
+    # New observations are optional; preserve exact historical packets/prompts.
+    if any((r.get('code_evidence') or {}).get('loop_structure') for r in packet['records']):
+        omitted = set()
+        original_order = [r['record_id'] for r in records]
+        raw = {r['record_id']:r for r in records}
+        has_optimization = any(r.get('phase') == 'optimization' for r in records)
+        while len(build_prompt(packet)) > max_prompt_chars and len(packet['records']) > 1:
+            # Preserve final evidence (first), then optimization contrasts.
+            # Drop generation detail before optimization, independent of outcome.
+            index = next((i for i in range(len(packet['records'])-1,0,-1)
+                          if has_optimization and raw[packet['records'][i]['record_id']].get('phase') != 'optimization'),
+                         len(packet['records'])-1)
+            omitted.add(packet['records'].pop(index)['record_id'])
+            packet['omitted_record_ids'] = [rid for rid in original_order if rid in omitted]
+            packet['input_budget_protocol'] = 'complete-record-budget-v1'
+            packet['fact_catalog'] = catalog(packet['records'])
+        if len(build_prompt(packet)) > max_prompt_chars:
+            raise ValueError('One complete distillation record exceeds input budget; no API call')
     return packet
 
 
 def build_prompt(packet):
+    feedback_guidance = (
+        'Memory-use facts quote exposure metadata and SELF-REPORTED decisions, '
+        'not proved adoption or implementation. Check actual code changes, '
+        'correctness and measured outcomes separately. Preserve rejection, failed '
+        'and regressed observations; never attribute a speedup to memory from '
+        'these observations alone. '
+    ) if any('memory_use_observation' in row for row in packet['records']) else ''
+    execution_guidance = (
+        'A qualified_memory_source candidate was executed unchanged from an earlier '
+        'owned task, not generated by the model in this slot. Target verification '
+        'and incumbent-relative timing are observations, not independent repeats or '
+        'a verified transferable mechanism. Preserve failed/rejected executions. '
+    ) if any(r.get('source_execution') is not None for r in packet['records']) else ''
+    if any((r.get('source_execution') or {}).get('protocol') == 'initial-source-slot-v1'
+           for r in packet['records']):
+        execution_guidance = (
+            'Qualified source candidates are copied unchanged from earlier owned '
+            'tasks, not generated by the model in those slots. Initial source '
+            'slots use absolute target timing; optimizer source slots use '
+            'incumbent-relative timing. Attempted verification can fail before '
+            'dynamic invocation. Preserve failures/rejections; selection is not '
+            'proof of incremental memory benefit or a transferable mechanism. '
+        )
+    loop_guidance = (
+        'Where loop syntax observations are provided, distinguish iterator forms, '
+        'nesting and source expressions from actual compiler unrolling. Compare '
+        'source/candidate loop policies with measured compiler resources before '
+        'generalizing an algorithm rewrite. Fewer allocated registers alone do '
+        'not establish less pressure; local footprint is not dynamic traffic. '
+        'Do not recommend ordinary or static loops universally. '
+    ) if any((r.get('code_evidence') or {}).get('loop_structure') for r in packet['records']) else ''
     schema = {'hypotheses': [{
         'mechanism': 'conditional causal hypothesis', 'fact_ids': ['F0000'],
         'transformation': 'specific implementable adaptation',
@@ -68,7 +153,7 @@ def build_prompt(packet):
         'or tensor-core execution from tl.dot alone. Unknown prerequisites must remain '
         'explicit. Use alternatives and controlled tests to distinguish explanations. '
         'Do not promote a timing observation to a verified mechanism or general rule. '
-        'Use exactly this JSON shape:\n' + json.dumps(schema)
+        + execution_guidance + loop_guidance + feedback_guidance + 'Use exactly this JSON shape:\n' + json.dumps(schema)
         + '\nEVIDENCE:\n' + json.dumps(packet, ensure_ascii=False, sort_keys=True, allow_nan=False))
 
 

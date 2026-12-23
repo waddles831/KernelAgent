@@ -26,7 +26,7 @@ def positive(value,name):
 
 def validate(config):
     if config.timeout_protocol not in ('auto','legacy','explicit-v1'):raise ValueError('Unknown timeout_protocol')
-    if config.llm_retry_policy not in ('auto','shared-deadline-v1','per-attempt-v1'):raise ValueError('Unknown llm_retry_policy')
+    if config.llm_retry_policy not in ('auto','shared-deadline-v1','per-attempt-v1','single-attempt-v1'):raise ValueError('Unknown llm_retry_policy')
     for key in ('generation_timeout_s','optimization_timeout_s','evaluation_timeout_s','agent_test_timeout_s','llm_timeout_s'):
         positive(getattr(config,key),key)
     for key in ('optimization_worker_timeout_s','optimization_benchmark_timeout_s','optimization_profile_timeout_s','optimization_gpu_lock_timeout_s'):
@@ -55,7 +55,7 @@ def effective(config):
         'optimization_profile_s':config.optimization_profile_timeout_s or config.agent_test_timeout_s,
         'optimization_lock_wait_s':(config.optimization_gpu_lock_timeout_s or config.optimization_timeout_s) if new else 900,
         'llm_policy':config.llm_policy,'llm_per_attempt_s':phases,'llm_request_cap_s':config.llm_timeout_s,
-        'llm_retry_policy':retry,'llm_retry_attempts':2,
+        'llm_retry_policy':retry,'llm_retry_attempts':1 if retry=='single-attempt-v1' else 2,
         'note':'Versioned phase defaults are explicitly capped by llm_timeout_s. Use llm_phase_timeouts_s to change a phase; raising only the cap does not change its default. Whole-stage deadlines remain authoritative.'}
 
 

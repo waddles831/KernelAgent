@@ -78,3 +78,39 @@ previous round's delivery. Query UUIDs and prompt hashes bind the audit envelope
 without putting random UUIDs into prompt/cache keys. The manager attaches the
 global round/worker identity while retaining worker-local round identity.
 Invalid metadata never triggers an extra model request or candidate resampling.
+
+
+## Pausing and continuing blocked automatic learning
+
+The existing runner supports clean in-place continuation at a COMPLETE F fold
+or contiguous H block boundary. Both M+ (including mechanism-facts-v1 automatic
+distillation) and blocked memory-off controls use the same operational interface:
+
+```bash
+python -m kernelbench_runner.cli --config CONFIG.json --pause-after-task-id BLOCK_LAST_TASK
+python -m kernelbench_runner.cli --config RUN_DIR/resume_config.json --pause-after-task-id NEXT_BLOCK_LAST_TASK
+```
+
+Omit the second pause option to finish the remaining trajectory. A successful
+pause writes `checkpoints/NNN.json`, `checkpoint_state.json` and a runnable
+`resume_config.json`; the existing monitor reports `paused_at_block_boundary`.
+The original scientific config, task sequence, namespace, memory, distillation,
+results, provider-event logs, caches and first-run timestamp remain in the SAME
+run directory. Completed tasks are skipped, not regenerated, evaluated or
+re-ingested. New fold evidence is still invisible until the entire fold commits;
+H outcomes never enter memory. Prior snapshot bindings retain their indices.
+
+A trajectory lock prevents simultaneous runners. Before any new task, resume
+checks evidence/accounting hashes, runtime/dependency/problem hashes, original
+configuration, completed source membership and saved distillation provenance.
+Unknown usage remains unknown. Existing response-cache entries cannot change;
+new entries from explicitly paired arms may be added. Campaign token/deadline
+controllers must continue the SAME cumulative ledger and original deadline;
+continuation does not authorize a new budget or reset the first-run timestamp.
+An extant campaign stop file still blocks the next task.
+
+This supports planned block pauses, not reconstruction of a lost half-fold
+staging buffer. Missing, changed or incomplete state is rejected. Legacy
+cross-directory recovery restrictions remain intact, and old terminal studies
+without this checkpoint are not silently resumed. This is runner capability,
+not authorization to launch the primary experiment or evidence of memory benefit.

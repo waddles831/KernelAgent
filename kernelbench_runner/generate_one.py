@@ -26,7 +26,7 @@ def _json_safe(value: Any) -> Any:
     return str(value)
 
 
-def _build_generation_memory(args) -> tuple[Any, str | None]:
+def _build_generation_memory(args, *, compatibility=None) -> tuple[Any, str | None]:
     """Build a read-only memory bridge and retrieve seed-generation context.
 
     Returns ``(bridge_or_None, context_or_None)``.  Retrieval happens before any
@@ -54,7 +54,7 @@ def _build_generation_memory(args) -> tuple[Any, str | None]:
     payload["task_id"] = args.task_id
     payload["task_name"] = args.task_name
     payload["task_features"] = payload.get("task_features") or extract_task_features(args.problem.resolve())
-    payload["compatibility"] = detect_environment(model=args.model)
+    payload["compatibility"] = compatibility if compatibility is not None else detect_environment(model=args.model)
     payload["phase"] = "generation"
 
     bridge = MemoryBridge(payload)
@@ -91,6 +91,7 @@ def main() -> int:
     parser.add_argument("--task-id", type=int, default=-1)
     parser.add_argument("--task-name", default="task")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument('--timed-generation-config', type=Path, default=None)
     parser.add_argument(
         "--no-project-contract",
         action="store_true",
@@ -98,9 +99,50 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.timed_generation_config is not None:
+        # Reserve before retrieval (which can itself make a paid selector call).
+        # A duplicate must not overwrite the original metadata with an error.
+        args.metadata_output.parent.mkdir(parents=True, exist_ok=True)
+        if (args.metadata_output.exists() or args.kernel_output.exists()
+                or (args.metadata_output.parent / 'timed_generation').exists()):
+            raise FileExistsError('Timed generation output already exists; no duplicate/resume')
+        with (args.metadata_output.parent / 'timed_generation_launch.json').open('x') as handle:
+            json.dump({'protocol': 'timed-all-v1', 'status': 'reserved',
+                       'config': str(args.timed_generation_config.resolve())}, handle)
+
     metadata: dict[str, Any] = {"success": False, "route": None, "details": {}}
     bridge = None
     try:
+        if args.timed_generation_config is not None:
+            # Validate before any retrieval/model action, and bypass the router
+            # entirely so neither Fuser nor fallback can change this protocol.
+            from kernelbench_runner.config import RunnerConfig
+            from kernelbench_runner.timed_generation import run
+            config = RunnerConfig.from_json(args.timed_generation_config)
+            config.validate()
+            for argument, configured in ((args.candidate_count, config.candidate_count),
+                                         (args.search_budget, config.search_budget),
+                                         (args.model, config.model), (args.seed, config.random_seed),
+                                         (args.test_timeout_s, config.agent_test_timeout_s),
+                                         (args.cpu_worker_limit, config.cpu_worker_limit),
+                                         (args.llm_timeout_s, config.llm_timeout_s)):
+                if argument != configured:
+                    raise ValueError('Timed generation command/config mismatch')
+            if args.no_project_contract:
+                raise ValueError('Timed generation cannot disable the project contract')
+            if config.generation_control_path and config.memory_mode == 'continual':
+                from .generation_environment import isolated_environment
+                compatibility = isolated_environment(args, config)
+                bridge, retrieval_context = _build_generation_memory(args, compatibility=compatibility)
+            else:
+                bridge, retrieval_context = _build_generation_memory(args)
+            metadata = run(args, config, bridge, retrieval_context)
+            code = metadata.pop('kernel_code')
+            if code is not None:
+                args.kernel_output.parent.mkdir(parents=True, exist_ok=True)
+                args.kernel_output.write_text(code)
+                metadata['kernel_output'] = str(args.kernel_output.resolve())
+            return _finish(args, metadata, bridge)
         # Retrieve before constructing the router so the context reaches both
         # the direct KernelAgent and Fuser routes.
         bridge, retrieval_context = _build_generation_memory(args)
@@ -199,7 +241,14 @@ def main() -> int:
             "error": str(exc),
             "exception": exc.__class__.__name__,
         }
+        if args.timed_generation_config is not None:
+            metadata['infrastructure_error'] = True
+            metadata['route'] = 'kernelagent_timed_all'
 
+    return _finish(args, metadata, bridge)
+
+
+def _finish(args, metadata, bridge):
     args.metadata_output.parent.mkdir(parents=True, exist_ok=True)
     if bridge is not None:
         metadata["memory"] = _json_safe(bridge.summary())

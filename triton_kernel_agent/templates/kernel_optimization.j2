@@ -37,6 +37,11 @@ TASK: Optimize the following Triton kernel based on hardware profiling analysis 
 PyTorch Eager baseline: {{ "%.4f"|format(pytorch_baseline_ms) }} ms
 {% endif %}
 
+## TOOLCHAIN CONSTRAINT
+On NVIDIA sm_80, tl.load(cache_modifier=".cg", eviction_policy="evict_first")
+is rejected by PTXAS. If choosing ".cg", omit eviction_policy. Do not trade
+compilability or numerical correctness for a cache-policy hypothesis.
+
 ## CURRENT KERNEL
 ```python
 {{ kernel_code }}
@@ -61,7 +66,7 @@ PyTorch Eager baseline: {{ "%.4f"|format(pytorch_baseline_ms) }} ms
 
 **Reasoning:** {{ bottleneck.reasoning }}
 
-**Root Cause:** {{ bottleneck.root_cause.cause }}
+**Root Cause Hypothesis:** {{ bottleneck.root_cause.cause }}
 {%- if bottleneck.root_cause.evidence %}
   Evidence: {% for e in bottleneck.root_cause.evidence %}{{ e.metric }}={{ e.value }}{% if not loop.last %}, {% endif %}{% endfor %}
 {%- endif %}
@@ -69,6 +74,15 @@ PyTorch Eager baseline: {{ "%.4f"|format(pytorch_baseline_ms) }} ms
 **Recommended Fix:** {{ bottleneck.recommended_fix.fix }}
 {%- if bottleneck.recommended_fix.rationale %} ({{ bottleneck.recommended_fix.rationale }}){% endif %}
 
+
+Treat this diagnosis and any retrieved mechanism as hypotheses. Low occupancy,
+high memory SOL, or fewer allocated registers alone do not establish the cause
+of latency. Increasing occupancy can increase local-memory use or reduce reuse.
+Use the actual candidate changes and measured outcomes in recent attempts to
+revise a failed proposal. Separate what was suggested from what code implemented.
+Prefer a small discriminating change when the mechanism is uncertain; do not
+repeat a regressing change solely because the unchanged parent's diagnosis still
+recommends it. Preserve correctness and judge success by target runtime.
 
 {% if rag_context %}
 RELEVANT OPTIMIZATION PATTERNS (Retrieved from knowledge base):

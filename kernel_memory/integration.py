@@ -43,7 +43,15 @@ def make_memory_config(payload: dict[str, Any] | None) -> MemoryConfig | None:
         record_generation_traces=bool(payload.get("record_generation_traces", False)),
         extra={'distillation_protocol': payload.get('distillation_protocol', 'off'),
                'hypothesis_delivery': payload.get('hypothesis_delivery', True),
-               'semantic_selection_protocol': payload.get('semantic_selection_protocol', 'off')},
+               'hypothesis_control': payload.get('hypothesis_control', 'linked'),
+               'semantic_selection_protocol': payload.get('semantic_selection_protocol', 'off'),
+               'semantic_pool_protocol': payload.get('semantic_pool_protocol', 'score-prefix-v1'),
+               'proposal_evidence_protocol': payload.get('proposal_evidence_protocol', 'off'),
+               'source_context_protocol': payload.get('source_context_protocol', 'off'),
+               'source_candidate_protocol': payload.get('source_candidate_protocol', 'off'),
+               'source_candidate_slot_allowed': payload.get('source_candidate_slot_allowed', False),
+               'source_candidate_global_round': payload.get('source_candidate_global_round'),
+               'source_candidate_worker_index': payload.get('source_candidate_worker_index')},
     )
     config.validate()
     return config
@@ -107,10 +115,15 @@ def task_context(problem_path: Path | str, *, task_id: int, task_name: str) -> d
 class MemoryBridge:
     """Worker-side, read-only memory retrieval + retrieval logging."""
 
+    prior_task_ids = None
+
     def __init__(self, payload: dict[str, Any], *, logger: logging.Logger | None = None,allow_historical_read: bool = False):
         self.logger = logger or logging.getLogger(__name__)
+        # Only a hash/membership-validated owned fold snapshot overrides the
+        # legacy numerical cutoff. Never trust task IDs from an unvalidated payload.
+        self.prior_task_ids = None
         self.semantic_options = {key: payload.get(key) for key in (
-            'semantic_model', 'semantic_api_base_url', 'semantic_api_key_env')}
+            'semantic_model', 'semantic_api_base_url', 'semantic_api_key_env', 'semantic_request_retry_policy')}
         self.config = make_memory_config(payload)
         if self.config is None or not self.config.retrieval_enabled():
             self.enabled = False
@@ -127,9 +140,29 @@ class MemoryBridge:
             runtime_root=os.environ.get('KERNELAGENT_RUN_DIR')
             if not runtime_root or os.environ.get('KERNELAGENT_MEMORY_NAMESPACE_ID')!=self.config.namespace_id:
                 raise ValueError('Memory configuration is not bound to this runtime namespace')
-            if str(self.config.retrieval_dir())!=str(Path(runtime_root).resolve()/'memory'):
+            binding = payload.get('blocked_snapshot')
+            if binding:
+                import hashlib
+                directory = self.config.retrieval_dir()
+                expected_parent = Path(runtime_root).resolve() / 'memory_snapshots'
+                if (directory.parent != expected_parent or str(directory) != binding['path']
+                        or directory.is_symlink()):
+                    raise ValueError('Blocked snapshot is outside its own runtime')
+                actual = {str(p.relative_to(directory)): hashlib.sha256(p.read_bytes()).hexdigest()
+                          for p in directory.rglob('*') if p.is_file() and not p.is_symlink()}
+                if actual != binding['files'] or any(p.is_symlink() for p in directory.rglob('*')):
+                    raise ValueError('Blocked snapshot changed')
+            elif str(self.config.retrieval_dir())!=str(Path(runtime_root).resolve()/'memory'):
                 raise ValueError('Runtime memory must be inside this run directory')
         self.store = MemoryStore(self.config.retrieval_dir(), read_only=True,namespace_id=self.config.namespace_id)
+        if not allow_historical_read and payload.get('blocked_snapshot'):
+            binding = payload['blocked_snapshot']
+            ids = [x['task_id'] for x in self.store.read_task_results()]
+            if ids != binding['task_ids'] or self.store.memory_version() != binding['memory_version']:
+                raise ValueError('Blocked snapshot membership/version differs')
+            if payload.get('task_id') in ids:
+                raise ValueError('Current task leaked into blocked snapshot')
+            self.prior_task_ids = frozenset(ids)
         if not allow_historical_read and payload.get('run_id')!=self.store.owner['origin_experiment_name']:
             raise ValueError('Memory owner differs from runtime arm')
         self.memory_version = self.store.memory_version()
@@ -144,6 +177,10 @@ class MemoryBridge:
         self.static_rag_enabled = bool(payload.get("static_rag_enabled", False))
         self.retrieval_records = []
 
+    def executable_source_candidate(self):
+        from kernel_memory.executable_candidate import choose_source
+        return choose_source(self)
+
     def build_context(
         self,
         *,
@@ -153,9 +190,12 @@ class MemoryBridge:
         round_num: int | None = None,
         worker_id: int | None = None,
         candidate_source: str = "",
+        local_attempts: list[dict] | None = None,
     ) -> str:
         if not self.enabled or self.store is None:
             return ""
+        run_root = (Path(self.store.owner['origin_run_dir']) if self.prior_task_ids is not None
+                    else self.store.directory.parent)
         if self.config.protocol=='quality-v5':
             from kernel_memory.experience_v5 import conditions
             self.task_features['experience_conditions']=conditions(self.task_features,performance_state,candidate_source)
@@ -175,11 +215,14 @@ class MemoryBridge:
             retrieval_policy=self.config.retrieval_policy, retrieval_seed=self.config.retrieval_seed,
             query_nonce=f"{self.phase}:{round_num}:{worker_id}",
             semantic_pool=semantic,
+            semantic_pool_protocol=self.config.extra.get('semantic_pool_protocol', 'score-prefix-v1'),
+            prior_task_ids=self.prior_task_ids,
         )
         if (self.config.extra.get('distillation_protocol', 'off') != 'off'
                 and self.config.extra.get('hypothesis_delivery', True) and items):
             from kernel_memory.online_distillation import attach_hypotheses
-            attach_hypotheses(self.store, items, self.task_id)
+            attach_hypotheses(self.store, items, self.task_id, prior_task_ids=self.prior_task_ids,
+                              control=self.config.extra.get('hypothesis_control', 'linked'))
         if semantic and items:
             import os
             from kernel_memory.distillation import digest
@@ -189,18 +232,38 @@ class MemoryBridge:
                                 candidate_source=candidate_source,
                                 metrics=(performance_state or {}).get('metrics', {}))
             target['compatibility'] = self.compatibility
+            evidence_protocol = self.config.extra.get('proposal_evidence_protocol', 'off')
+            if evidence_protocol != 'off':
+                if evidence_protocol != 'parent-relative-v1' or self.config.extra.get('source_context_protocol') != 'complete-selected-v1':
+                    raise ValueError('Invalid parent-relative evidence configuration')
+                from kernel_memory.parent_relative import parent_for
+                target['parent_relative_evidence'] = parent_for(candidate_source, self.config.namespace_id, self.task_id)
             selection_protocol = self.config.extra['semantic_selection_protocol']
+            if selection_protocol in ('semantic-applicability-v4', 'semantic-applicability-v5'):
+                from kernel_memory.local_feedback import feedback_for
+                target['local_adaptation_feedback'] = feedback_for(
+                    local_attempts or [], task_id=self.task_id, namespace_id=self.config.namespace_id)
+                # Excluded rows provide no usable target/source evidence. Keep
+                # their count in diagnostics, not the selector's input identity.
+                # A new valid observation, code, profile or snapshot still changes
+                # the full packet and therefore requires a fresh decision.
+                excluded = target['local_adaptation_feedback'].pop('excluded_unbound_count')
+                stats['local_feedback_telemetry'] = {'excluded_unbound_count': excluded}
+            if selection_protocol == 'semantic-applicability-v5':
+                from kernel_memory.source_implementation import attach_final_sources
+                items = attach_final_sources(self.store, items, self.task_id, prior_task_ids=self.prior_task_ids)
             packet = packet_for(items, target, namespace_id=self.config.namespace_id, task_id=self.task_id,
-                                protocol=selection_protocol)
-            run_root = self.store.directory.parent
-            artifact = run_root / 'semantic_queries' / f'{self.task_id:03d}' / f'{self.phase}_{round_num}_{worker_id}_{digest(packet)[:16]}'
+                                protocol=selection_protocol, prior_task_ids=self.prior_task_ids)
+            artifact = run_root / 'semantic_queries' / f'{self.task_id:03d}' / f'{self.phase}_worker_{worker_id}_{digest(packet)[:16]}'
             chosen, decision = select(packet, provider_call(
                 model=self.semantic_options['semantic_model'],
                 api_key_env=self.semantic_options['semantic_api_key_env'],
                 base_url=self.semantic_options['semantic_api_base_url'],
                 events_path=run_root / 'llm_semantic_selection_events.jsonl',
                 cache_dir=os.environ.get('KERNELAGENT_RESPONSE_CACHE_DIR'),
-                phase='memory_selection_facts_v2' if selection_protocol in ('semantic-applicability-v2','semantic-applicability-v3') else 'memory_selection'),
+                retry_policy=self.semantic_options.get('semantic_request_retry_policy') or 'per-attempt-v1',
+                **({k: self.config.extra[k] for k in ('control_path', 'control_sha256')} if self.config.extra.get('control_path') else {}),
+                phase='memory_selection_facts_v2' if selection_protocol in ('semantic-applicability-v2','semantic-applicability-v3','semantic-applicability-v4','semantic-applicability-v5') else 'memory_selection'),
                 artifact, max_items=self.config.max_items)
             if decision['status'] == 'call_failed':
                 raise RuntimeError('Semantic selection call failed; retained for inspection')
@@ -212,21 +275,50 @@ class MemoryBridge:
             stats['semantic_selection'] = {'status': decision['status'],
                                           'input_sha256': decision['input_sha256'],
                                           'artifact': str(artifact), 'selected_ids': chosen}
-        context = build_experience_context(
-            items,
-            memory_version=self.memory_version,
-            frozen=self.config.is_frozen(),
-            compatibility=self.compatibility,
-            budget_chars=self.config.prompt_budget_chars,
-        )
-        if self.config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
-            selected = [item for item in items if f"[source_id={item['source_id']}]" in context]
-            stats["omitted_by_prompt_budget"] = len(items) - len(selected)
-            items = selected
+        source_context_protocol = self.config.extra.get('source_context_protocol', 'off')
+        if source_context_protocol != 'off':
+            if source_context_protocol != 'complete-selected-v1' or not semantic or self.config.extra.get('semantic_selection_protocol') != 'semantic-applicability-v5':
+                raise ValueError('Invalid complete selected source delivery configuration')
+            from kernel_memory.source_context import render
+            from kernel_memory.distillation import digest
+            import json
+            input_record = {'protocol': source_context_protocol, 'memory_namespace_id': self.config.namespace_id,
+                            'target_task_id': self.task_id, 'items': items, 'budget_chars': self.config.prompt_budget_chars}
+            context, delivery = render(items, self.config.prompt_budget_chars)
+            artifact = run_root / 'source_contexts' / digest(input_record)
+            artifact.mkdir(parents=True, exist_ok=True)
+            outputs = {'input.json': json.dumps(input_record, ensure_ascii=False, sort_keys=True, allow_nan=False),
+                       'delivery.json': json.dumps(delivery, ensure_ascii=False, sort_keys=True, allow_nan=False),
+                       'context.txt': context}
+            for name, text in outputs.items():
+                path = artifact / name
+                if path.exists() and path.read_text() != text:
+                    raise ValueError('Complete source delivery artifact changed')
+                path.write_text(text)
+            stats['source_context'] = {'artifact': str(artifact), 'input_sha256': digest(input_record), **delivery}
+            selected_ids = set(delivery['included_source_ids'])
+            stats['omitted_by_prompt_budget'] = sum(row['reason']=='whole_item_exceeds_context_budget' for row in delivery['omitted'])
+            stats['omitted_source_unavailable'] = sum(row['reason']=='complete_source_unavailable' for row in delivery['omitted'])
+            items = [item for item in items if item['source_id'] in selected_ids]
             for item in items:
-                item['distilled_hypotheses'] = [
-                    h for h in item.get('distilled_hypotheses', [])
-                    if f"[hypothesis_id={h['hypothesis_id']}]" in context]
+                item['distilled_hypotheses'] = [h for h in item.get('distilled_hypotheses', [])
+                                                if h['hypothesis_id'] in delivery['included_hypothesis_ids']]
+        else:
+            context = build_experience_context(
+                items,
+                memory_version=self.memory_version,
+                frozen=self.config.is_frozen(),
+                compatibility=self.compatibility,
+                budget_chars=self.config.prompt_budget_chars,
+            )
+            if self.config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
+                selected = [item for item in items if f"[source_id={item['source_id']}]" in context]
+                stats["omitted_by_prompt_budget"] = len(items) - len(selected)
+                items = selected
+                for item in items:
+                    item['distilled_hypotheses'] = [
+                        h for h in item.get('distilled_hypotheses', [])
+                        if f"[hypothesis_id={h['hypothesis_id']}]" in context]
         record = retrieval_record(
             run_id=self.run_id,
             task_id=self.task_id,
@@ -256,6 +348,9 @@ class MemoryBridge:
                     "state_match": item.get("state_match"),
                     "outcome": item.get("outcome"),
                     "source_state_id": (item.get("before_state") or {}).get("state_id"),
+                    **({"candidate_pool_role": item["candidate_pool_role"]} if item.get("candidate_pool_role") else {}),
+                    **({'hypothesis_control': item['hypothesis_control']} if item.get('hypothesis_control') else {}),
+                    **({'hypothesis_code_binding': item['hypothesis_code_binding']} if item.get('hypothesis_code_binding') else {}),
                     **({"experience": item.get("experience"),
                         "applicability": item.get("applicability"),
                         "verification_contract":item.get("verification_contract"),

@@ -27,6 +27,9 @@ TRITON KERNEL PROGRAMMING GUIDELINES:
    - Coalesce memory accesses for optimal performance
    - Use tensor descriptors for advanced memory operations (TMA)
    - Handle boundary conditions with masks
+   - On the NVIDIA sm_80 toolchain, do not combine tl.load(cache_modifier=".cg")
+     with eviction_policy="evict_first": PTXAS rejects this combination.
+     When using ".cg", omit eviction_policy; preserve masks and numerical semantics.
 
 3. INDEXING AND GRID:
    - Use tl.program_id(axis) for block indices

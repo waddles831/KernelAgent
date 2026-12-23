@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import signal
+import hashlib
+import shutil
 import subprocess
 import sys
 import time
@@ -92,7 +94,7 @@ def select_tasks(
     if select_all:
         selected_ids = available_ids
     elif config.task_ids is not None:
-        selected_ids = sorted(config.task_ids)
+        selected_ids = list(config.task_ids) if config.memory_folds else sorted(config.task_ids)
     elif config.task_range is not None:
         start, end = config.task_range
         selected_ids = [task_id for task_id in available_ids if start <= task_id <= end]
@@ -116,6 +118,8 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
         except ImportError:
             pass
     env = os.environ.copy()
+    if config.transport_error_hold_file:
+        env['KERNELAGENT_TRANSPORT_HOLD_FILE'] = config.transport_error_hold_file
     for key in ('KERNELAGENT_RUN_DIR','KERNELAGENT_MEMORY_NAMESPACE_ID'):env.pop(key,None)
     secret = env.get(config.api_key_env)
     if not secret:
@@ -140,7 +144,15 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
     env['KERNELAGENT_REQUEST_RETRY_POLICY'] = effective(config)['llm_retry_policy']
     env['KERNELAGENT_NUM_CORRECT_TRIALS'] = str(config.num_correct_trials)
     env['KERNELAGENT_BENCHMARK_CACHE_POLICY'] = config.benchmark_cache_policy
+    env['KERNELAGENT_BENCHMARK_WARMUP_MS'] = str(config.benchmark_warmup_ms)
+    env['KERNELAGENT_BENCHMARK_REP_MS'] = str(config.benchmark_rep_ms)
     env['KERNELAGENT_MEMORY_PROTOCOL'] = config.memory_protocol if config.memory_mode != 'off' else 'v1'
+    from .generation_control import PATH_ENV, SHA_ENV
+    for key in (PATH_ENV, SHA_ENV):
+        env.pop(key, None)
+    if config.generation_control_path:
+        env[PATH_ENV] = str(Path(config.generation_control_path).resolve())
+        env[SHA_ENV] = config.generation_control_sha256
     # Explicit config gates keep running legacy batches on their old protocol.
     for key in ('KERNELAGENT_FAIR_COMPARISON', 'KERNELAGENT_RESPONSE_CACHE_DIR',
                 'KERNELAGENT_RESPONSE_CACHE_EVENTS', 'KERNELAGENT_TEST_TIMEOUT_S', 'KERNELAGENT_LLM_TIMEOUT_S',
@@ -163,6 +175,14 @@ def _prepare_environment(config: RunnerConfig) -> dict[str, str]:
     # PyTorch >= 2.9 renamed the variable; set the new name to avoid the
     # deprecation warning and fall back for older Torch only if unset.
     env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+    if config.compiler_cache_protocol == 'private-arm-v1':
+        root = config.resolved_output_root() / config.experiment_name / 'compiler_cache'
+        for key, name in (('TRITON_CACHE_DIR', 'triton'), ('TORCHINDUCTOR_CACHE_DIR', 'inductor'),
+                          ('CUDA_CACHE_PATH', 'cuda'), ('PYTORCH_KERNEL_CACHE_PATH', 'torch_kernels')):
+            env[key] = str(root / name)
+        env.pop('TRITON_CACHE_MANAGER', None)
+        env['TORCHINDUCTOR_FX_GRAPH_REMOTE_CACHE'] = '0'
+        env['TORCHINDUCTOR_AUTOTUNE_REMOTE_CACHE'] = '0'
     python_path = [str(REPO_ROOT)]
     if env.get("PYTHONPATH"):
         python_path.append(env["PYTHONPATH"])
@@ -198,6 +218,21 @@ def _run_child(
 ) -> tuple[int | None, bool]:
     """Run an isolated task process and kill its process group on timeout."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    from .generation_control import PATH_ENV, SHA_ENV, Control, OPTIMIZATION_VERSION
+    if env.get(PATH_ENV):
+        bounded = Control(env[PATH_ENV], env[SHA_ENV])
+        if bounded.policy['protocol'] == OPTIMIZATION_VERSION:
+            from utils.owned_subprocess import run
+            try:
+                result = run(command, cwd=cwd, env=env, report_path=log_path.with_suffix('.owned.json'),
+                             log_path=log_path, timeout=timeout_s)
+                return result.returncode, False
+            except subprocess.TimeoutExpired:
+                bounded.hold('Outer task child timed out after owned cleanup')
+                return None, True
+            except BaseException as exc:
+                bounded.hold(str(exc))
+                raise
     with log_path.open("w", encoding="utf-8") as log_file:
         process = subprocess.Popen(
             command,
@@ -387,10 +422,16 @@ def _child_memory_payload(memory_config) -> dict[str, Any]:
         "protocol": memory_config.protocol,
         "distillation_protocol": memory_config.extra.get('distillation_protocol', 'off'),
         "hypothesis_delivery": memory_config.extra.get('hypothesis_delivery', True),
+        "hypothesis_control": memory_config.extra.get('hypothesis_control', 'linked'),
         "semantic_selection_protocol": memory_config.extra.get('semantic_selection_protocol', 'off'),
+        "semantic_pool_protocol": memory_config.extra.get('semantic_pool_protocol', 'score-prefix-v1'),
+        "proposal_evidence_protocol": memory_config.extra.get("proposal_evidence_protocol", "off"),
+        "source_context_protocol": memory_config.extra.get('source_context_protocol', 'off'),
+        "source_candidate_protocol": memory_config.extra.get('source_candidate_protocol', 'off'),
         "semantic_model": memory_config.extra.get('model'),
         "semantic_api_base_url": memory_config.extra.get('api_base_url'),
         "semantic_api_key_env": memory_config.extra.get('api_key_env'),
+        "semantic_request_retry_policy": memory_config.extra.get('request_retry_policy', 'per-attempt-v1'),
         "namespace_id":memory_config.namespace_id,
         "retrieval_policy":memory_config.retrieval_policy, "retrieval_seed":memory_config.retrieval_seed,
         "store_dir": str(memory_config.retrieval_dir()),
@@ -523,6 +564,9 @@ def _ingest_task_memory(
             base_url=options['api_base_url'],
             events_path=write_store.directory.parent / 'llm_distillation_events.jsonl',
             cache_dir=options.get('response_cache_dir'),
+            transport_hold_file=options.get('transport_error_hold_file'),
+            retry_policy=options.get('request_retry_policy', 'per-attempt-v1'),
+            **({k: options[k] for k in ('control_path', 'control_sha256')} if options.get('control_path') else {}),
             phase='memory_distillation_facts_v1' if options['distillation_protocol']=='mechanism-facts-v1' else 'memory_distillation'),
             protocol=options['distillation_protocol'])
         distillation_info = {'protocol': options['distillation_protocol'],
@@ -543,7 +587,64 @@ def _ingest_task_memory(
     }
 
 
-def run_experiment(
+def _blocked_snapshot(store, run_dir, snapshots):
+    """Materialize an owned, immutable runtime view of committed folds only."""
+    from kernel_memory.ownership import create_owner
+    version = store.memory_version()
+    if version not in snapshots:
+        path = run_dir / 'memory_snapshots' / str(len(snapshots))
+        shutil.copytree(store.directory, path,
+                        ignore=shutil.ignore_patterns('memory_owner.json'))
+        create_owner(path, store.namespace_id, store.owner['origin_experiment_name'],
+                     origin_run_dir=run_dir, inherited_from=store.directory)
+        files = {}
+        for entry in path.rglob('*'):
+            if entry.is_symlink():
+                raise ValueError('Blocked snapshot contains a symlink')
+            if entry.is_file():
+                files[str(entry.relative_to(path))] = hashlib.sha256(entry.read_bytes()).hexdigest()
+                entry.chmod(0o444)
+        binding = {'path': str(path.resolve()), 'memory_version': version,
+                   'task_ids': [x['task_id'] for x in store.read_task_results()],
+                   'files': files}
+        (path.parent / (path.name + '.json')).write_text(json.dumps(binding, indent=2) + '\n')
+        snapshots[version] = binding
+    return snapshots[version]
+
+
+def _blocked_ingest(config, task_id, pending, ingest_kwargs):
+    """No write-through: stage evidence until the last task of a source fold."""
+    if task_id in config.memory_held_out_ids:
+        return {'mode': 'continual', 'blocked': True, 'held_out': True,
+                'committed': False}
+    fold = next(fold for fold in config.memory_folds if task_id in fold)
+    pending.append(ingest_kwargs)
+    committed = task_id == fold[-1]
+    if committed:
+        if [item['task_id'] for item in pending] != fold:
+            raise ValueError('Incomplete blocked fold cannot be committed')
+        for item in pending:
+            _ingest_task_memory(**item)
+        pending.clear()
+    return {'mode': 'continual', 'blocked': True, 'held_out': False,
+            'committed': committed, 'fold_task_ids': fold}
+
+
+def run_experiment(config: RunnerConfig, *, select_all: bool = False) -> Path:
+    # One owner at a time, including a second invocation attempting to resume.
+    import fcntl
+    config.validate()
+    root = config.resolved_output_root()
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ('.' + config.experiment_name + '.runner.lock')).open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError('This trajectory already has a live runner') from exc
+        return _run_experiment_locked(config, select_all=select_all)
+
+
+def _run_experiment_locked(
     config: RunnerConfig,
     *,
     select_all: bool = False,
@@ -552,19 +653,28 @@ def run_experiment(
     kernelbench_root = config.resolved_kernelbench_root()
     task_map = _l1_task_map(kernelbench_root)
     task_paths = select_tasks(task_map, config, select_all)
-    env = _prepare_environment(config)
-
     run_id = config.experiment_name
     run_dir = config.resolved_output_root() / config.experiment_name
-    run_dir.mkdir(parents=True, exist_ok=False)
-    (run_dir / "kernels").mkdir()
-    (run_dir / "logs").mkdir()
-    memory_allocation=None
-    if config.memory_mode.strip().lower()!='off':
-        from kernel_memory.ownership import initialize_run_memory
-        memory_allocation=initialize_run_memory(config,run_dir)
-        env['KERNELAGENT_RUN_DIR']=str(run_dir.resolve())
-        env['KERNELAGENT_MEMORY_NAMESPACE_ID']=config.memory_namespace_id
+    restored = None
+    if config.resume_in_place:
+        from .resume_prefix import restore_blocked_checkpoint, _atomic_json
+        restored = restore_blocked_checkpoint(config, run_dir, task_paths)
+    env = _prepare_environment(config)
+    if restored is None:
+        run_dir.mkdir(parents=True, exist_ok=False)
+        (run_dir / "kernels").mkdir()
+        (run_dir / "logs").mkdir()
+        (run_dir / 'run_started.json').write_text(json.dumps({
+            'time': time.time(), 'pid': os.getpid(), 'run_id': run_id}) + '\n')
+    memory_allocation = None
+    if config.memory_mode.strip().lower() != 'off':
+        if restored is None:
+            from kernel_memory.ownership import initialize_run_memory
+            memory_allocation = initialize_run_memory(config, run_dir)
+        else:
+            memory_allocation = _read_json(run_dir / 'config.json').get('memory_allocation')
+        env['KERNELAGENT_RUN_DIR'] = str(run_dir.resolve())
+        env['KERNELAGENT_MEMORY_NAMESPACE_ID'] = config.memory_namespace_id
     memory_config = config.memory_config()
     write_store = None
     retrieval_store = None
@@ -576,64 +686,83 @@ def run_experiment(
             write_store = MemoryStore(memory_config.write_dir(), read_only=False,namespace_id=memory_config.namespace_id)
         if memory_config.retrieval_enabled():
             retrieval_store = MemoryStore(memory_config.retrieval_dir(), read_only=True,namespace_id=memory_config.namespace_id)
-    config_record = config.public_dict()
-    config_record['memory_allocation']=memory_allocation
-    from utils.timeout_contract import effective
-    config_record['effective_timeouts']=effective(config)
-    (run_dir/'effective_timeouts.json').write_text(json.dumps(config_record['effective_timeouts'],indent=2)+'\n')
-    from utils.protocol_contract import effective as effective_protocols,prefix_identity
-    config_record['effective_protocols']=effective_protocols(config)
-    (run_dir/'effective_protocols.json').write_text(json.dumps(config_record['effective_protocols'],indent=2)+'\n')
-    config_record["selected_task_ids"] = [
-        int(path.name.split("_", 1)[0]) for path in task_paths
-    ]
-    config_record["problem_set"] = "KernelBench L1"
-    config_record["problem_set_source"] = "local task definitions only"
-    config_record["correctness_evaluator"] = "kernelbench_runner.evaluate_one"
-    config_record["performance_benchmark"] = {
-        "method": "triton.testing.do_bench",
-        "baseline": {
-            "name": "torch.compile",
-            "mode": "default",
-            "dynamic_shapes": False,
-            "cuda_graphs": False,
-        },
-        "warmup_ms": config.benchmark_warmup_ms,
-        "rep_ms": config.benchmark_rep_ms,
-        "return_mode": "mean",
-    }
-    config_record["gpu_selection"] = {
-        "physical_id": config.gpu_id,
-        "visible_device_index": 0,
-        "gpu_arch": config.gpu_arch,
-    }
-    if memory_config is not None:
-        memory_public = memory_config.public_dict()
-        memory_public["retrieval_memory_version_at_start"] = (
-            retrieval_store.memory_version() if retrieval_store is not None else None
+    from utils.protocol_contract import prefix_identity
+    if restored is None:
+        config_record = config.public_dict()
+        config_record['memory_allocation']=memory_allocation
+        from utils.timeout_contract import effective
+        config_record['effective_timeouts']=effective(config)
+        (run_dir/'effective_timeouts.json').write_text(json.dumps(config_record['effective_timeouts'],indent=2)+'\n')
+        from utils.protocol_contract import effective as effective_protocols,prefix_identity
+        config_record['effective_protocols']=effective_protocols(config)
+        (run_dir/'effective_protocols.json').write_text(json.dumps(config_record['effective_protocols'],indent=2)+'\n')
+        config_record["selected_task_ids"] = [
+            int(path.name.split("_", 1)[0]) for path in task_paths
+        ]
+        config_record["problem_set"] = "KernelBench L1"
+        config_record["problem_set_source"] = "local task definitions only"
+        config_record["correctness_evaluator"] = "kernelbench_runner.evaluate_one"
+        config_record["performance_benchmark"] = {
+            "method": "triton.testing.do_bench",
+            "baseline": {
+                "name": "torch.compile",
+                "mode": "default",
+                "dynamic_shapes": False,
+                "cuda_graphs": False,
+            },
+            "warmup_ms": config.benchmark_warmup_ms,
+            "rep_ms": config.benchmark_rep_ms,
+            "return_mode": "mean",
+        }
+        config_record["gpu_selection"] = {
+            "physical_id": config.gpu_id,
+            "visible_device_index": 0,
+            "gpu_arch": config.gpu_arch,
+        }
+        if memory_config is not None:
+            memory_public = memory_config.public_dict()
+            memory_public["retrieval_memory_version_at_start"] = (
+                retrieval_store.memory_version() if retrieval_store is not None else None
+            )
+            memory_public["frozen_snapshot_version"] = (
+                retrieval_store.read_version_info().get("memory_version")
+                if memory_config.is_frozen() and retrieval_store is not None
+                else None
+            )
+            config_record["memory"] = memory_public
+        else:
+            config_record["memory"] = {"mode": "off"}
+        (run_dir / "config.json").write_text(
+            json.dumps(config_record, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
         )
-        memory_public["frozen_snapshot_version"] = (
-            retrieval_store.read_version_info().get("memory_version")
-            if memory_config.is_frozen() and retrieval_store is not None
-            else None
-        )
-        config_record["memory"] = memory_public
-    else:
-        config_record["memory"] = {"mode": "off"}
-    (run_dir / "config.json").write_text(
-        json.dumps(config_record, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
 
     results_path = run_dir / "task_results.jsonl"
     from .resume_prefix import seed_prefix
-    inherited_ids = seed_prefix(config.resume_prefix_dir, run_dir,
-        [int(path.name.split('_', 1)[0]) for path in task_paths],
-        required_protocols=prefix_identity(config) if config.evaluation_protocol=='semantic-v3' else None)
+    inherited_ids = (set(restored['completed_task_ids']) if restored is not None else
+        seed_prefix(config.resume_prefix_dir, run_dir,
+            [int(path.name.split('_', 1)[0]) for path in task_paths],
+            required_protocols=prefix_identity(config) if config.evaluation_protocol=='semantic-v3' else None))
+    pending_memory = []
+    blocked_snapshots = ({binding['memory_version']: binding for binding in restored['snapshots']}
+                         if restored is not None else {})
+    continuation_started = False
     for task_path in task_paths:
         task_id = int(task_path.name.split("_", 1)[0])
         if task_id in inherited_ids:
             continue
+        from .campaign_budget import check_task_boundary
+        check_task_boundary(config.campaign_stop_file, run_dir, task_id)
+        if restored is not None and not continuation_started:
+            _atomic_json(run_dir / 'checkpoint_state.json', {
+                'status': 'running', 'continued_after_task_id': restored['completed_task_ids'][-1]})
+            with (run_dir / 'continuations.jsonl').open('a') as log:
+                log.write(json.dumps({'time': time.time(), 'pid': os.getpid(),
+                    'completed_task_ids': restored['completed_task_ids'],
+                    'next_task_id': restored['next_task_id'],
+                    'original_run_started': restored['run_started'],
+                    'cumulative_observed_tokens': restored['cumulative_cost']['observed_usage'].get('total_tokens', 0)}) + '\n')
+            continuation_started = True
         task_name = task_path.name
         task_key = f"{task_id:03d}_{task_path.stem}"
         task_artifacts = run_dir / "kernels" / task_key
@@ -651,15 +780,25 @@ def run_experiment(
         if memory_config is not None:
             child_memory_path = task_artifacts / "memory_config.json"
             child_payload = _child_memory_payload(memory_config)
+            if config.memory_folds:
+                binding = _blocked_snapshot(write_store, run_dir, blocked_snapshots)
+                if task_id in binding['task_ids'] or set(binding['task_ids']) & set(config.memory_held_out_ids):
+                    raise ValueError('Blocked memory includes current/held-out task')
+                child_payload['store_dir'] = binding['path']
+                child_payload['blocked_snapshot'] = binding
             if memory_config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
                 from kernel_memory.features import extract_task_features
                 from kernel_memory.quality import enrich_features
                 runtime_path = task_artifacts / "task_runtime.json"
                 probe_env = dict(env, CUDA_VISIBLE_DEVICES="")
-                code, timed_out = _run_child([sys.executable, "-m", "kernel_memory.runtime",
-                    "--problem", str(task_path), "--output", str(runtime_path),
-                    "--seed", str(config.random_seed)], cwd=REPO_ROOT, env=probe_env,
-                    log_path=task_logs / "memory_runtime.log", timeout_s=60)
+                from .generation_control import action as controlled_action
+                with controlled_action('cpu_probe', runtime_path, config=config):
+                    code, timed_out = _run_child([sys.executable, "-m", "kernel_memory.runtime",
+                        "--problem", str(task_path), "--output", str(runtime_path),
+                        "--seed", str(config.random_seed)], cwd=REPO_ROOT, env=probe_env,
+                        log_path=task_logs / "memory_runtime.log", timeout_s=60)
+                    if config.generation_control_path and (code != 0 or timed_out):
+                        raise RuntimeError('Controlled CPU metadata probe failed')
                 if code != 0 or timed_out:
                     raise RuntimeError(f"Memory runtime metadata probe failed on task {task_id}")
                 runtime = _read_json(runtime_path)
@@ -751,6 +890,13 @@ def run_experiment(
             ]
             if not config.generation_project_contract:
                 generation_command.append("--no-project-contract")
+            if config.generation_selection_protocol != 'legacy':
+                # Separate file contains only real RunnerConfig fields, unlike
+                # the annotated public run config. No credential values.
+                timed_config = task_artifacts / 'timed_generation_config.json'
+                from dataclasses import asdict
+                timed_config.write_text(json.dumps(asdict(config), indent=2) + '\n')
+                generation_command.extend(['--timed-generation-config', str(timed_config)])
             if (
                 memory_config is not None
                 and memory_config.retrieval_enabled()
@@ -762,6 +908,12 @@ def run_experiment(
                         str(child_memory_path),
                         "--memory-retrievals-output",
                         str(generation_retrievals_path),
+                    ]
+                )
+            if (config.generation_selection_protocol != 'legacy'
+                    or memory_config is not None and memory_config.retrieval_enabled()):
+                generation_command.extend(
+                    [
                         "--run-id",
                         run_id,
                         "--task-id",
@@ -778,6 +930,14 @@ def run_experiment(
                 timeout_s=config.generation_timeout_s,
             )
             agent_metadata = _read_json(agent_metadata_path)
+            if (config.generation_selection_protocol == 'timed-all-v1'
+                    and (generation_timed_out or agent_metadata.get('infrastructure_error')
+                         or agent_metadata.get('route') != 'kernelagent_timed_all'
+                         or (agent_metadata.get('details') or {}).get('status') != 'completed'
+                         or type(agent_metadata.get('success')) is not bool
+                         or generation_code != (0 if agent_metadata.get('success') else 1)
+                         or (agent_metadata.get('success') and not kernel_path.is_file()))):
+                raise RuntimeError('Timed generation held; preserve original task/candidate evidence and inspect original handles; no continuation/replacement')
         agent_success = bool(
             generation_code == 0
             and agent_metadata.get("success")
@@ -823,11 +983,18 @@ def run_experiment(
             ]
             for architecture in config.gpu_arch:
                 optimization_command.extend(["--gpu-arch", architecture])
+            if config.optimization_pair_protocol != 'off':
+                optimization_command.extend(['--pair-config', str(task_artifacts / 'timed_generation_config.json')])
             if memory_config is not None and child_memory_path is not None:
                 optimization_command.extend(
                     [
                         "--memory-config",
                         str(child_memory_path),
+                    ]
+                )
+            if memory_config is not None or config.optimization_pair_protocol != 'off':
+                optimization_command.extend(
+                    [
                         "--run-id",
                         run_id,
                         "--task-id",
@@ -844,6 +1011,8 @@ def run_experiment(
                 timeout_s=config.optimization_timeout_s,
             )
             optimization_metadata = _read_json(optimization_result_path)
+            from .optimization_process import check_outcome
+            check_outcome(config, optimization_metadata, timed_out=optimization_timed_out)
             if optimized_kernel_path.is_file():
                 kernel_path = optimized_kernel_path
 
@@ -888,13 +1057,24 @@ def run_experiment(
             ]
             for architecture in config.gpu_arch:
                 evaluation_command.extend(["--gpu-arch", architecture])
-            evaluation_code, evaluation_timed_out = _run_child(
-                evaluation_command,
-                cwd=REPO_ROOT,
-                env=env,
-                log_path=task_logs / "kernelagent_benchmark.log",
-                timeout_s=config.evaluation_timeout_s,
-            )
+            from .generation_control import action as controlled_action
+            with controlled_action('final_evaluation', evaluation_path, config=config):
+                evaluation_code, evaluation_timed_out = _run_child(
+                    evaluation_command,
+                    cwd=REPO_ROOT,
+                    env=env,
+                    log_path=task_logs / "kernelagent_benchmark.log",
+                    timeout_s=config.evaluation_timeout_s,
+                )
+                if config.generation_control_path and (evaluation_code != 0 or evaluation_timed_out):
+                    raise RuntimeError('Controlled final evaluation process failed/timed out')
+                if config.generation_control_path:
+                    from .completion import completed_evaluation
+                    checked = _read_json(evaluation_path)
+                    if checked.get('evaluation_complete') is not True:
+                        raise RuntimeError('Controlled final evaluation omitted completed evidence')
+                    if checked.get('correct') is True and not completed_evaluation(checked, config, task_path, modelnew_path):
+                        raise RuntimeError('Controlled final evaluation failed complete-evidence audit')
             evaluation = _read_json(evaluation_path)
             if evaluation_timed_out and evaluation:
                 from .completion import completed_evaluation
@@ -1034,7 +1214,7 @@ def run_experiment(
                 compatibility = _compat_from_evaluation(
                     evaluation, config, build_compatibility=memory_build_compatibility
                 )
-                memory_info = _ingest_task_memory(
+                ingest_kwargs = dict(
                     memory_config=memory_config,
                     run_id=run_id,
                     task_id=task_id,
@@ -1047,11 +1227,19 @@ def run_experiment(
                     write_store=write_store,
                     generation_retrievals_path=generation_retrievals_path,
                 )
+                if config.memory_folds:
+                    memory_info = _blocked_ingest(config, task_id, pending_memory, ingest_kwargs)
+                    memory_info['snapshot_version_used'] = binding['memory_version']
+                    memory_info['snapshot_source_ids'] = binding['task_ids']
+                else:
+                    memory_info = _ingest_task_memory(**ingest_kwargs)
                 result.metadata["memory"] = memory_info
             except Exception as exc:  # memory must not break the run
                 result.metadata["memory"] = {
                     "error": f"{exc.__class__.__name__}: {exc}"
                 }
+                if config.memory_folds:
+                    raise RuntimeError('Blocked ingestion failed; no subsequent task') from exc
 
         result_path.write_text(
             json.dumps(result.to_dict(), indent=2, ensure_ascii=False) + "\n",
@@ -1068,6 +1256,10 @@ def run_experiment(
 
         if config.memory_distillation_protocol != 'off' and result.metadata.get('memory', {}).get('error'):
             raise RuntimeError(f'Distillation treatment failed on task {task_id}; evidence retained for inspection')
+        if config.generation_control_path and result.metadata.get('memory', {}).get('error'):
+            from .generation_control import Control
+            Control(config.generation_control_path, config.generation_control_sha256).hold('Memory ingestion failed; evidence retained')
+            raise RuntimeError('Controlled memory ingestion failed; no subsequent task')
 
         if config.fair_comparison and agent_metadata.get('infrastructure_error'):
             raise RuntimeError(f"LLM infrastructure failure on task {task_id}: {agent_metadata.get('error')}")
@@ -1079,4 +1271,15 @@ def run_experiment(
             if not stage.get("valid_for_effect_comparison"):
                 raise RuntimeError(f"Optimization stage failed on task {task_id}: {stage.get('status')}")
 
+        if task_id == config.pause_after_task_id and task_id != config.task_ids[-1]:
+            if pending_memory:
+                raise RuntimeError('Cannot pause with a partially committed source fold')
+            from .resume_prefix import save_blocked_checkpoint
+            checkpoint = save_blocked_checkpoint(config, run_dir, task_paths)
+            print(f"Paused after task {task_id}; next task {checkpoint['next_task_id']}", flush=True)
+            return run_dir
+
+    if restored is not None:
+        from .resume_prefix import _atomic_json
+        _atomic_json(run_dir / 'checkpoint_state.json', {'status': 'completed'})
     return run_dir

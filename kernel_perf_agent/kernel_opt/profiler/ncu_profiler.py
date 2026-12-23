@@ -89,6 +89,12 @@ class MetricSelectionPolicy(Enum):
 
 def _run_ncu_command(cmd, *, cwd, env, timeout):
     """Own the complete NCU process group so timed-out GPU work cannot linger."""
+    from kernelbench_runner.optimization_process import control
+    if control() is not None:
+        from utils.owned_subprocess import run
+        import uuid
+        path = Path(cwd) / f'ncu_owned_{uuid.uuid4().hex}.json'
+        return run(cmd, cwd=cwd, env=env, timeout=timeout, report_path=path)
     process = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
@@ -219,6 +225,8 @@ def profile_triton_kernel(
 
     try:
         result = _run_ncu_command(cmd, cwd=str(workdir), env=env, timeout=timeout)
+        if hasattr(result, 'owned_process'):
+            csv_path.with_suffix('.owned_index.json').write_text(json.dumps(result.owned_process))
 
         # Preserve complete diagnostics; the traceback tail contains the actual
         # exception, while the first 500 characters often only show wrapper frames.

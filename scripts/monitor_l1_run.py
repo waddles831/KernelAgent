@@ -77,10 +77,19 @@ def audit(records: list[dict], config: dict) -> str | None:
         return 'Three consecutive generation failures/timeouts; inspect before proceeding'
     if config['memory_mode'] == 'continual' and records:
         store = Path(config['memory_dir']) / 'task_results.jsonl'
-        stored = [json.loads(line) for line in store.read_text().splitlines() if line.strip()]
+        data = store.read_text() if store.exists() else ''
+        stored = [json.loads(line) for line in data.splitlines() if line.strip()]
         stored_ids = [r['task_id'] for r in stored]
         # A subsequent task may finish ingestion before runner results are flushed.
-        if stored_ids[:len(ids)] != ids:
+        if config.get('memory_folds'):
+            completed = set(ids)
+            required = [t for fold in config['memory_folds'] if set(fold) <= completed for t in fold]
+            allowed = [t for fold in config['memory_folds'] for t in fold]
+            # Last task promotion can flush before its result line, as in continual mode.
+            if (stored_ids[:len(required)] != required or stored_ids != allowed[:len(stored_ids)]
+                    or set(stored_ids) & set(config.get('memory_held_out_ids', []))):
+                return 'Blocked store violates fold commits or contains held-out evidence'
+        elif stored_ids[:len(ids)] != ids:
             return 'Continual store is missing or reorders completed task evidence'
     return None
 
@@ -103,6 +112,8 @@ def main() -> int:
     config = json.loads(args.config.read_text())
     run = Path(config['output_root']) / config['experiment_name']
     batch = args.config.parent.parent
+    if config.get('resume_in_place'):
+        batch = run.parent.parent
     report = batch / f'{config["experiment_name"]}_health.json'
     process = subprocess.Popen([sys.executable, '-u', '-m', 'kernelbench_runner.cli',
                                 '--config', str(args.config)], start_new_session=True)
@@ -141,13 +152,20 @@ def main() -> int:
             records = [json.loads(line) for line in data.splitlines(keepends=True)
                        if line.endswith('\n') and line.strip()]
             issue = audit(records, config) or audit_logs(run)
-            if code is not None and not issue and len(records) != len(config['task_ids']):
+            paused = False
+            if code == 0 and not issue:
+                from kernelbench_runner.resume_prefix import planned_pause
+                try:
+                    paused = planned_pause(run, config, records)
+                except (OSError, ValueError, KeyError) as exc:
+                    issue = f'Invalid paused checkpoint: {exc}'
+            if code is not None and not issue and not paused and len(records) != len(config['task_ids']):
                 issue = f'Runner exited with {len(records)}/{len(config["task_ids"])} results (exit {code})'
             health = {'updated_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                       'runner_pid': process.pid, 'completed': len(records),
                       'total': len(config['task_ids']), 'statuses': dict(Counter(
                           r.get('evaluation_status') for r in records)), 'issue': issue,
-                      'runner_exit_code': code}
+                      'runner_exit_code': code, 'paused_at_block_boundary': paused}
             temp = report.with_suffix('.tmp')
             temp.write_text(json.dumps(health, indent=2) + '\n')
             temp.replace(report)

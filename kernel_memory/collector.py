@@ -5,9 +5,9 @@ The optimizer manager is the single writer of the raw optimization trajectory
 parent linkage).  This module converts those raw payloads - and, optionally,
 generation worker traces - into schema-versioned :mod:`kernel_memory` records.
 
-Measurements are only attached when both the parent and the candidate were
-observed under the same optimizer-internal protocol.  Generation traces have no
-performance measurement and are labeled as internal-test-only evidence.
+Optimizer measurements require both parent and candidate under the same internal
+protocol. Legacy generation traces are internal-test-only; opt-in timed-all
+generation carries absolute target latency, never parent-relative gain.
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ import math
 from pathlib import Path
 import re
 from typing import Any
+
+from utils.diagnostic_feedback import diagnostic_summary
 
 from kernel_memory.schema import (
     attempt_record,
@@ -82,6 +84,8 @@ def classify_error(error_text: str | None) -> str:
         return "not_implemented"
     if "allclose" in text or "values differ" in text or "max diff" in text or "shape mismatch" in text or "shape" in text and "!=" in text:
         return "correctness_failed"
+    if any(marker in text for marker in ("ptxas", "compilationerror", "syntaxerror")):
+        return "compile_error"
     if "verification" in text:
         return "verification_failed"
     if "compile" in text or "syntaxerror" in text or "triton" in text and "error" in text:
@@ -261,7 +265,7 @@ def attempt_records_from_optimization_evidence(
                     },
                     profile=profile,
                     failure_category=("none" if passed else classify_error(error_message)),
-                    error_summary=(error_message[:400] if error_message else None),
+                    error_summary=(diagnostic_summary(error_message) if error_message else None),
                     reflexion=reflexion,
                     memory_version_used=memory_version,
                     provenance={
@@ -277,6 +281,9 @@ def attempt_records_from_optimization_evidence(
                     },
                 )
             )
+            if attempt.get('source_execution') is not None:
+                records[-1]['candidate_origin'] = attempt.get('candidate_origin')
+                records[-1]['source_execution'] = attempt['source_execution']
     return records
 
 
@@ -290,7 +297,7 @@ def generation_attempt_records_from_session(
     compatibility: dict[str, Any],
     memory_version: str | None,
 ) -> list[dict[str, Any]]:
-    """Convert generation worker traces into internal-test-only attempts."""
+    """Normalize legacy worker histories or fixed timed-all generation slots."""
     directory = Path(session_dir)
     result_path = directory / "result.json"
     if not result_path.exists():
@@ -299,12 +306,20 @@ def generation_attempt_records_from_session(
         result = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
-    history = result.get("history") if isinstance(result, dict) else None
+    timed_slots = None
+    if isinstance(result, dict) and result.get('protocol') == 'timed-all-v1':
+        timed_slots = result['slots']
+        history = [{'kernel_code': s.get('final_source') or s.get('seed_source') or '',
+                    'success': s.get('status') == 'passed', 'round': None,
+                    'stderr': (s.get('verification') or {}).get('error') or '',
+                    'stdout': ''} for s in timed_slots]
+    else:
+        history = result.get("history") if isinstance(result, dict) else None
     if not isinstance(history, list):
         return []
 
     records: list[dict[str, Any]] = []
-    for entry in history:
+    for index, entry in enumerate(history):
         if not isinstance(entry, dict):
             continue
         kernel_code = entry.get("kernel_code") or ""
@@ -340,12 +355,44 @@ def generation_attempt_records_from_session(
                 },
                 profile={"status": "not_applicable", "source": None, "metrics": {}, "scope": "none"},
                 failure_category=("none" if passed else "test_failed"),
-                error_summary=(stderr[:400] if stderr else None),
+                error_summary=(diagnostic_summary(stderr) if stderr else None),
                 reflexion=None,
                 memory_version_used=memory_version,
                 provenance={"source": "generation_session_history", "session_dir": str(directory)},
             )
         )
+        if timed_slots is not None:
+            slot = timed_slots[index]
+            normalized = records[-1]
+            normalized.update(candidate_origin=slot['candidate_origin'],
+                              source_execution=slot.get('source_execution'),
+                              memory_decision=None)
+            normalized['candidate_id'] = f"gen_slot_{slot['candidate_index']}"
+            normalized['worker_id'] = slot['candidate_index']
+            normalized['output_effect'].update(generation_slot_status=slot['status'],
+                                                batch_status=result['status'],
+                                                selected=result.get('selected_index') == slot['candidate_index'])
+            normalized['provenance']['generation_protocol'] = 'timed-all-v1'
+            normalized['provenance']['source'] = 'timed_generation_slot'
+            if kernel_code:
+                from kernel_memory.quality import code_evidence
+                normalized['code_evidence'] = code_evidence(kernel_code)
+            verification = slot.get('verification') or {}
+            if verification.get('verification_contract') == 'semantic-v3':
+                normalized.update(verification_contract='semantic-v3',
+                                  invocation_protocol=verification.get('invocation_protocol'),
+                                  verification_test_sha256=verification.get('verification_test_sha256'),
+                                  verification_passed=verification.get('success') is True)
+            normalized['correctness_status'] = ('project_passed' if slot.get('status') == 'passed'
+                                                else 'unknown' if slot['status'] in ('planned', 'requesting', 'verifying', 'measuring')
+                                                else 'project_failed')
+            measurement = slot.get('measurement') or {}
+            normalized['measurement'].update(
+                available=measurement.get('qualified') is True,
+                method='timed-all-v1' if measurement.get('qualified') is True else 'none',
+                time_after_ms=measurement.get('candidate_latency_ms') if measurement.get('qualified') is True else None,
+                parent_relative=False,
+                note='Target absolute latency; independent candidate selection, not parent-relative or causal memory benefit')
     return records
 
 

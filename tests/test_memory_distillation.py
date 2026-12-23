@@ -13,6 +13,30 @@ def record():
             'failure_category': 'verification', 'error_summary': 'wrong output'}
 
 
+def test_later_memory_use_is_evidence_bound_and_remains_a_self_report():
+    from kernel_memory import fact_distillation
+    raw = record()
+    raw['memory_decision'] = {'status': 'reported', 'decision': {'decision': 'reject_all'},
+        'exposure': {'task_id': 1, 'memory_namespace_id': 'own',
+                     'retrieval_id': 'q1', 'delivered_source_ids': ['source56']}}
+    original = copy.deepcopy(raw)
+    packet = fact_distillation.evidence_packet([raw], namespace_id='own', before_task_id=2)
+    row = packet['records'][0]
+    observation = row['memory_use_observation']
+    assert observation['self_reported_decision'] == {'decision': 'reject_all'}
+    assert observation['memory_causal_effect'] == 'not_established'
+    assert observation['implementation_fidelity'] == 'not_established_by_declaration'
+    assert row['measurement']['available'] is False
+    assert any(f['path'] == '/memory_use_observation/self_reported_decision/decision'
+               and f['value'] == 'reject_all' for f in packet['fact_catalog'])
+    assert 'SELF-REPORTED' in fact_distillation.build_prompt(packet)
+    assert raw == original
+    for change in ({'task_id': 99}, {'memory_namespace_id': 'foreign'}, {'delivered_source_ids': []}):
+        bad = copy.deepcopy(raw)
+        bad['memory_decision']['exposure'].update(change)
+        assert 'memory_use_observation' not in evidence_packet([bad], namespace_id='own', before_task_id=2)['records'][0]
+
+
 def response():
     return {'hypotheses': [{
         'mechanism': 'mask omission may expose padded elements', 'evidence_ids': ['r1'],

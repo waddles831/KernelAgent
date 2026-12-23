@@ -12,6 +12,38 @@ PREFIX_KEYS=('memory_protocol','evaluation_protocol','invocation_protocol','llm_
 
 def prefix_identity(config):
     value = {key:config.get(key) if isinstance(config,dict) else getattr(config,key) for key in PREFIX_KEYS}
+    # Omit defaults to preserve frozen historical prefix identities.
+    for key, default in (('generation_selection_protocol', 'legacy'), ('memory_initial_source_protocol', 'off'), ('memory_generation_anchor_protocol', 'off')):
+        selected = config.get(key, default) if isinstance(config, dict) else getattr(config, key, default)
+        if selected != default:
+            value[key] = selected
+    retry = config.get('llm_retry_policy', 'auto') if isinstance(config, dict) else getattr(config, 'llm_retry_policy', 'auto')
+    if retry == 'single-attempt-v1':
+        value['llm_retry_policy'] = retry
+    control = config.get('generation_control_sha256') if isinstance(config, dict) else getattr(config, 'generation_control_sha256', None)
+    if control:
+        value['generation_control_policy_sha256'] = control
+    pair = config.get('generation_pair_id') if isinstance(config, dict) else getattr(config, 'generation_pair_id', None)
+    if pair:
+        from pathlib import Path
+        root = config.get('generation_pair_cache_dir') if isinstance(config, dict) else config.generation_pair_cache_dir
+        value.update(generation_pair_cache_protocol='replicate-task-slot-request-pair-v1',
+                     generation_pair_id=pair, generation_pair_cache_root=str(Path(root).resolve()))
+    opt_pair = config.get('optimization_pair_protocol', 'off') if isinstance(config, dict) else getattr(config, 'optimization_pair_protocol', 'off')
+    if opt_pair != 'off':
+        value['optimization_pair_protocol'] = opt_pair
+    compiler = config.get('compiler_cache_protocol', 'legacy') if isinstance(config, dict) else getattr(config, 'compiler_cache_protocol', 'legacy')
+    if compiler != 'legacy':
+        value['compiler_cache_protocol'] = compiler
+    if value['optimize']:
+        from triton_kernel_agent.opt_worker_component.orchestrator.source_feedback import PROTOCOL
+        value['optimization_feedback_protocol'] = PROTOCOL
+    if value['memory_protocol'] == 'quality-v5' and value['memory_mode'] != 'off':
+        from kernel_memory.code_structure import VERSION
+        value['memory_code_structure_protocol'] = VERSION
+    hold = config.get('transport_error_hold_file') if isinstance(config,dict) else getattr(config,'transport_error_hold_file',None)
+    if hold:
+        value['llm_transport_error_policy'] = 'first-server-error-hold-v1'
     distillation = config.get('memory_distillation_protocol', 'off') if isinstance(config, dict) else getattr(config, 'memory_distillation_protocol', 'off')
     # Preserve historical identity for off; new treatment cannot reuse old prefixes.
     if distillation != 'off':
@@ -19,9 +51,24 @@ def prefix_identity(config):
     selection = config.get('memory_semantic_selection_protocol', 'off') if isinstance(config, dict) else getattr(config, 'memory_semantic_selection_protocol', 'off')
     if selection != 'off':
         value['memory_semantic_selection_protocol'] = selection
+    proposal_evidence = config.get('memory_proposal_evidence_protocol', 'off') if isinstance(config, dict) else getattr(config, 'memory_proposal_evidence_protocol', 'off')
+    if proposal_evidence != 'off':
+        value['memory_proposal_evidence_protocol'] = proposal_evidence
+    source_context = config.get('memory_source_context_protocol', 'off') if isinstance(config, dict) else getattr(config, 'memory_source_context_protocol', 'off')
+    if source_context != 'off':
+        value['memory_source_context_protocol'] = source_context
+    executable = config.get('memory_source_candidate_protocol', 'off') if isinstance(config, dict) else getattr(config, 'memory_source_candidate_protocol', 'off')
+    if executable != 'off':
+        value['memory_source_candidate_protocol'] = executable
+    pool = config.get('memory_semantic_pool_protocol', 'score-prefix-v1') if isinstance(config, dict) else getattr(config, 'memory_semantic_pool_protocol', 'score-prefix-v1')
+    if pool != 'score-prefix-v1':
+        value['memory_semantic_pool_protocol'] = pool
     delivery = config.get('memory_hypothesis_delivery', True) if isinstance(config, dict) else getattr(config, 'memory_hypothesis_delivery', True)
     if delivery is not True:
         value['memory_hypothesis_delivery'] = delivery
+    hypothesis_control = config.get('memory_hypothesis_control', 'linked') if isinstance(config, dict) else getattr(config, 'memory_hypothesis_control', 'linked')
+    if hypothesis_control != 'linked':
+        value['memory_hypothesis_control'] = hypothesis_control
     return value
 
 

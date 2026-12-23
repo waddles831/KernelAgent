@@ -222,15 +222,16 @@ cd examples && python run_opt_manager.py \
 ### Cross-Task Memory (opt-in, default off)
 
 KernelAgent can persist and reuse measured experience across tasks through the
-`kernel_memory/` sidecar. It is **off by default**; when disabled the generation
-and optimization paths are unchanged. Enable it through
+`kernel_memory/` sidecar. It is **off by default**; disabling it turns off
+cross-task collection, consolidation and retrieval while preserving current-task
+optimization feedback. Enable it through
 `kernelbench_runner` (`--memory-mode off|collect|frozen|continual`). Retrieval is
 wired into both seed generation (source-derived features only, no profiled
 parent) and the iterative optimization stage, and static RAG examples and
 measured memory are shown as separate prompt blocks. See
 [docs/MEMORY_INTEGRATION_NOTES.md](docs/MEMORY_INTEGRATION_NOTES.md) for the
-record schema, anti-leakage rules, and the list of implemented versus planned
-pieces; see [docs/README.md](docs/README.md) for the runbook and CLI.
+current integration overview and protocol links; see
+[docs/README.md](docs/README.md) for current experiment and documentation entry points.
 
 ## Platform Support
 

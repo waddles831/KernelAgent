@@ -229,10 +229,40 @@ class NvidiaWorkerRunner(WorkerRunner):
         shared_history: list[dict],
         shared_reflexions: list[dict],
     ) -> list[dict[str, Any]]:
+        from kernelbench_runner.optimization_process import control, ready
+        if control() is None:
+            return self._run_workers_batch(candidates, round_num, problem_file, test_code,
+                pytorch_baseline, shared_history, shared_reflexions)
+        results = []
+        for index, candidate in enumerate(candidates):
+            ready()
+            batch = self._run_workers_batch([candidate], round_num, problem_file, test_code,
+                pytorch_baseline, shared_history, shared_reflexions, _worker_index_offset=index)
+            results.extend(batch)
+            from kernelbench_runner.timed_generation import save
+            save(self.log_dir / f'bounded_worker_results_round_{round_num:03d}_worker_{index:03d}.json', batch)
+            ready()
+            if (len(batch) != 1 or batch[0].get('worker_id') != index
+                    or any(row.get('traceback') or row.get('infrastructure_error') for row in batch)):
+                control().hold('Bounded worker missing/crashed; no later worker launch')
+                raise RuntimeError('Bounded worker missing/crashed; raw worker evidence retained')
+        return results
+
+    def _run_workers_batch(
+        self,
+        candidates: list[dict[str, Any]],
+        round_num: int,
+        problem_file: Path,
+        test_code: list[str],
+        pytorch_baseline: float,
+        shared_history: list[dict],
+        shared_reflexions: list[dict],
+        _worker_index_offset: int = 0,
+    ) -> list[dict[str, Any]]:
         result_queue = mp.Queue()
         workers = []
 
-        for i, candidate in enumerate(candidates):
+        for i, candidate in enumerate(candidates, start=_worker_index_offset):
             workdir = self.log_dir / "workers" / f"w{i}" / f"r{round_num}"
             workdir.mkdir(parents=True, exist_ok=True)
 
@@ -246,6 +276,33 @@ class NvidiaWorkerRunner(WorkerRunner):
             gpu_id = self.gpu_ids[i % len(self.gpu_ids)]
             gpu_lock = self.gpu_locks[gpu_id]
 
+            worker_kwargs = self.worker_kwargs
+            if (self.worker_kwargs.get('memory_config') or {}).get('source_candidate_protocol', 'off') != 'off':
+                from kernel_memory.executable_candidate import scheduled_worker_kwargs
+                worker_kwargs = scheduled_worker_kwargs(self.worker_kwargs, round_num, i)
+            if worker_kwargs.get('pairing_config'):
+                from kernelbench_runner.optimization_pairing import schedule
+                worker_kwargs = schedule(worker_kwargs, round_num, i)
+                if worker_model != worker_kwargs['pairing_config']['model']:
+                    raise ValueError('Paired scheduler model differs from declared policy')
+                import hashlib
+                import json
+                import os
+                event = os.environ.get('KERNELAGENT_LLM_EVENTS')
+                transport = str(Path(event).resolve().with_name(Path(event).stem + '_transport.jsonl')) if event else None
+                dispatch = {'protocol': 'paired-worker-dispatch-v1',
+                    'position': worker_kwargs['pairing_config'], 'parent_id': candidate['parent'].program_id,
+                    'parent_source': candidate['parent'].kernel_code,
+                    'incumbent_time_ms': candidate['parent'].metrics.time_ms,
+                    'parent_sha256': hashlib.sha256(candidate['parent'].kernel_code.encode()).hexdigest(),
+                    'problem_path': str(problem_file.resolve()),
+                    'problem_sha256': hashlib.sha256(problem_file.read_bytes()).hexdigest(),
+                    'worker_id': i, 'global_round': round_num, 'gpu_id': gpu_id,
+                    'model': worker_model, 'bottleneck_id': candidate['bottleneck_id'],
+                    'cache_events': os.environ.get('KERNELAGENT_RESPONSE_CACHE_EVENTS'),
+                    'transport_events': transport}
+                with (workdir / 'scheduled_input.json').open('x') as handle:
+                    json.dump(dispatch, handle, indent=2, allow_nan=False)
             args = (
                 i,  # worker_id
                 candidate["parent"].kernel_code,
@@ -263,7 +320,7 @@ class NvidiaWorkerRunner(WorkerRunner):
                 worker_model,
                 self.high_reasoning_effort,
                 self.bottleneck_override,
-                self.worker_kwargs,
+                worker_kwargs,
                 shared_history,
                 shared_reflexions,
                 baseline_metrics,
@@ -616,6 +673,11 @@ class NvidiaBottleneckAnalyzer(BottleneckAnalyzerBase):
             logger=self._logger, roofline_config=roofline_config
         )
 
+    def set_provider_transform(self, transform):
+        if self._delegate is not None:
+            raise ValueError('Install paired provider before bottleneck delegate creation')
+        self._provider_transform = transform
+
     def _get_delegate(self) -> Any:
         if self._delegate is None:
             from kernel_perf_agent.kernel_opt.diagnose_prompt.gpu_specs import (
@@ -629,6 +691,8 @@ class NvidiaBottleneckAnalyzer(BottleneckAnalyzerBase):
             if not self._gpu_name:
                 raise ValueError("gpu_name is required for NvidiaBottleneckAnalyzer")
             provider = get_model_provider(self._openai_model)
+            if getattr(self, '_provider_transform', None) is not None:
+                provider = self._provider_transform(provider)
             gpu_specs = get_gpu_specs(self._gpu_name)
 
             self._delegate = BottleneckAnalyzer(

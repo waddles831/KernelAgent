@@ -69,6 +69,14 @@ def test_only_prepared_same_lineage_prefix_can_enter_recovery(tmp_path):
     with pytest.raises(ValueError,match='not prepared'):
         initialize_run_memory(RunnerConfig(experiment_name='arm',memory_mode='continual',memory_namespace_id=first.memory_namespace_id,resume_prefix_dir=str(prefix)),wrong)
     assert not (wrong/'memory').exists()
+    from kernel_memory.source_implementation import lineage_roots
+    assert lineage_roots(recovered) == [destination.resolve(), prefix.resolve(), Path(first.memory_dir).resolve().parent]
+    checkpoint_owner = prefix/'memory'/'memory_owner.json'
+    manifest = json.loads(checkpoint_owner.read_text())
+    manifest['authorized_recovery_run_dir'] = str(wrong)
+    checkpoint_owner.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match='Unauthorized'):
+        lineage_roots(recovered)
 
 
 def test_owned_store_cannot_be_rehomed_or_symlink_foreign_files(tmp_path):

@@ -433,6 +433,8 @@ class OptimizationManager:
                 - top_kernels: list[dict]
         """
         max_rounds = max_rounds or self.max_rounds
+        from kernelbench_runner.optimization_process import ready, control
+        ready()
         problem_file = Path(problem_file)
 
         # Normalize test_code to list
@@ -453,7 +455,9 @@ class OptimizationManager:
         self.strategy.initialize(initial_entry)
 
         # Verify initial kernel correctness before investing in benchmarks/optimization
-        if not self._verify_initial_kernel(initial_kernel, problem_file, test_code):
+        verified = self._verify_initial_kernel(initial_kernel, problem_file, test_code)
+        ready()
+        if not verified:
             memory_info = self._write_memory_evidence()
             return {
                 "success": False,
@@ -471,14 +475,17 @@ class OptimizationManager:
 
         # Benchmark PyTorch baseline once (before spawning workers)
         pytorch_baseline = self._benchmark_pytorch_baseline(problem_file)
+        ready()
 
         # Benchmark torch.compile baseline
         pytorch_compile_time = self._benchmark_pytorch_compile(problem_file)
+        ready()
 
         # Benchmark the initial kernel
         initial_kernel_time = self._benchmark_initial_kernel(
             initial_kernel, problem_file
         )
+        ready()
 
         # The verified initial program is a legitimate search incumbent. In fair
         # experiments its actual measured latency must reach the strategy before
@@ -498,6 +505,7 @@ class OptimizationManager:
         round_num = 0
         round_outcomes = []
         for round_num in range(1, max_rounds + 1):
+            ready()
             self.logger.info("")
             self.logger.info(f"{'=' * 20} ROUND {round_num}/{max_rounds} {'=' * 20}")
 
@@ -516,8 +524,11 @@ class OptimizationManager:
                 pytorch_baseline,
             )
 
-            if enabled() and (len(results) != len(candidates)
+            ready()
+            if (enabled() or control() is not None) and (len(results) != len(candidates)
                               or any(r.get("traceback") for r in results)):
+                if control() is not None:
+                    control().hold('Optimization worker crashed or returned no result')
                 self._write_memory_evidence()
                 details = "; ".join(f"worker {r.get('worker_id')}: {r.get('error_type', 'error')}: {r.get('error')}"
                                     for r in results if r.get('error'))
@@ -550,6 +561,7 @@ class OptimizationManager:
                 break
 
         # Return best result
+        ready()
         best = self.strategy.get_best_program()
 
         self.logger.info("")
@@ -662,6 +674,8 @@ class OptimizationManager:
         pytorch_baseline: float,
     ) -> list[dict[str, Any]]:
         """Spawn workers for each candidate and collect results."""
+        from kernelbench_runner.optimization_process import ready
+        ready()
         # Profile each distinct parent kernel once and share the NCU/roofline
         # result across sibling workers.  This avoids repeating an expensive,
         # semaphore-serialized NCU run for every (bottleneck, model) fanout.
@@ -744,6 +758,7 @@ class OptimizationManager:
                 if r.get("traceback"):
                     self.logger.debug(f"Traceback:\n{r.get('traceback')}")
 
+        ready()
         return results
 
     def _populate_baseline_cache(
@@ -790,6 +805,9 @@ class OptimizationManager:
                 if profiler_results is None or not getattr(
                     profiler_results, "metrics", None
                 ):
+                    from kernelbench_runner.optimization_process import control
+                    if control() is not None:
+                        raise RuntimeError('Bounded manager profile missing; no worker replacement profile')
                     self._baseline_profile_cache[pid] = None
                     self.logger.warning(
                         f"Baseline profile failed for parent {pid}; "
@@ -815,6 +833,11 @@ class OptimizationManager:
                     f"{roofline_result.efficiency_pct:.1f}% SOL"
                 )
             except Exception as e:
+                from kernelbench_runner.optimization_process import control
+                bounded = control()
+                if bounded is not None:
+                    bounded.hold(str(e))
+                    raise
                 self._baseline_profile_cache[pid] = None
                 self.logger.warning(
                     f"Baseline profile errored for parent {pid}: {e}; "

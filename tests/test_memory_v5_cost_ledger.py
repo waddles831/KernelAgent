@@ -41,3 +41,26 @@ def test_distillation_and_semantic_costs_counted_separately_without_replay_doubl
     assert result['observed_usage_by_phase']['memory_distillation']['total_tokens'] == 50
     assert result['observed_usage_by_phase']['memory_selection']['total_tokens'] == 20
     assert result['local_response_cache_hits'] == 1
+
+
+def test_search_curve_keeps_failed_budget_unknown_usage_and_timing_scopes(tmp_path):
+    import json
+    from scripts.memory_v5_cost_ledger import search_efficiency
+    root=tmp_path/'arm';root.mkdir()
+    (root/'task_results.jsonl').write_text(json.dumps({'task_id':1,'correct':True,
+        'candidate_latency_ms':4.5,'elapsed_time_s':90,
+        'metadata':{'optimization':{'initial_kernel_time_ms':6,'best_time_ms':4,'total_rounds':2}}})+'\n')
+    folder=root/'kernels/001_example/timed_generation';folder.mkdir(parents=True)
+    def slot(i, valid, ms, usage):
+        return {'candidate_index':i,'status':'passed' if valid else 'failed',
+            'generation':{'usage':usage},'measurement':{'qualified':valid,'candidate_latency_ms':ms}}
+    (folder/'result.json').write_text(json.dumps({'slots':[
+        slot(0,False,.01,{'total_tokens':10}),slot(1,True,5,None),slot(2,True,4.8,{'total_tokens':20})]}))
+    report=search_efficiency([root]);row=report['arms'][0]['tasks'][0]
+    curve=row['generation_budget_curve']
+    assert [p['candidate_budget'] for p in curve]==[1,2,3]
+    assert [p['best_project_evaluator_latency_ms'] for p in curve]==[None,5,4.8]
+    assert [p['cumulative_reported_generation_tokens'] for p in curve]==[10,None,None]
+    assert row['optimizer_final_internal_ms']==4 and row['final_project_evaluator_latency_ms']==4.5
+    assert row['quality_matched_time_to_threshold'] is None
+    assert 'not causal' in report['scope']

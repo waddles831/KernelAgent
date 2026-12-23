@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import torch
+from utils.owned_subprocess import run as owned_reference_run
 
 from triton_kernel_agent.opt_worker_component.searching.ptx_fingerprint import (
     ptx_hash_from_cache,
@@ -111,8 +112,12 @@ class Benchmark:
         self.logger = logger
         self.artifacts_dir = artifacts_dir
         self.lock_manager = BenchmarkLockManager(benchmark_lock, worker_id, logger)
-        self.warmup = warmup
-        self.repeat = repeat
+        # Runner-configured do_bench windows must match final evaluation.
+        # Standalone callers without the runner environment retain defaults.
+        self.warmup = int(os.environ.get('KERNELAGENT_BENCHMARK_WARMUP_MS', warmup))
+        self.repeat = int(os.environ.get('KERNELAGENT_BENCHMARK_REP_MS', repeat))
+        if not self.warmup > 0 or not self.repeat > 0:
+            raise ValueError('Benchmark windows must be positive')
         self.timing_method = timing_method
 
     def benchmark_kernel(
@@ -175,8 +180,13 @@ class Benchmark:
 
                 effective_timeout=float(os.environ.get('KERNELAGENT_OPTIMIZATION_BENCHMARK_TIMEOUT_S',os.environ.get('KERNELAGENT_TEST_TIMEOUT_S','300')))
                 (self.artifacts_dir/'benchmark_timeout_contract.json').write_text(json.dumps({'timeout_s':effective_timeout,'source':'optimizer subprocess environment'}))
-                result = subprocess.run(
+                from kernelbench_runner.optimization_process import run as controlled_run
+                result = controlled_run(
+                    subprocess.run,
                     cmd,
+                    kind='optimization_benchmark', directory=self.artifacts_dir / 'controlled_processes',
+                    owned_cleanup=True,
+                    inputs=(kernel_file, problem_file), outputs=(results_json,),
                     capture_output=True,
                     text=True,
                     timeout=float(os.environ.get('KERNELAGENT_OPTIMIZATION_BENCHMARK_TIMEOUT_S',os.environ.get('KERNELAGENT_TEST_TIMEOUT_S', '300'))),
@@ -207,6 +217,12 @@ class Benchmark:
 
                 kernel_name = kernel_file.stem
                 kernel_results = results.get("kernels", {}).get(kernel_name, {})
+                from kernelbench_runner.optimization_process import control
+                if control() is not None:
+                    import math
+                    measured = kernel_results.get('time_ms')
+                    if type(measured) not in (int, float) or not math.isfinite(measured) or measured <= 0:
+                        raise ValueError('Bounded benchmark lacks a finite positive measurement')
 
                 # Capture the PTX fingerprint from the isolated cache dir.
                 # A None result is graceful — dedup treats it as a singleton.
@@ -216,13 +232,57 @@ class Benchmark:
                     "time_ms": kernel_results.get("time_ms", float("inf")),
                     "speedup": kernel_results.get("speedup", 1.0),
                     "ptx_hash": ptx_hash,
+                    "compiler_resources": kernel_results.get("compiler_resources"),
                 }
 
         except Exception as e:
+            from kernelbench_runner.optimization_process import control
+            bounded = control()
+            if bounded is not None:
+                bounded.hold(str(e))
+                raise
             self.logger.error(f"Kernel benchmark failed: {e}")
             return {"time_ms": float("inf"), "speedup": 0.0, "ptx_hash": None}
         finally:
             shutil.rmtree(ptx_cache_dir, ignore_errors=True)
+
+    def _bounded_reference(self, problem_file, dtype, *, compiled):
+        from kernelbench_runner.optimization_process import run, control
+        from kernelbench_runner.generation_control import PATH_ENV, SHA_ENV
+        import math
+        import uuid
+        bounded = control()
+        output = self.artifacts_dir / f'reference_{uuid.uuid4().hex}.json'
+        dtype_name = str(dtype).removeprefix('torch.') if dtype is not None else 'auto'
+        command = [os.environ.get('KERNEL_PROFILER_PYTHON') or sys.executable,
+                   '-m', 'kernelbench_runner.optimization_baseline', '--problem', str(problem_file.resolve()),
+                   '--output', str(output.resolve()), '--dtype', dtype_name,
+                   '--warmup', str(self.warmup), '--repeat', str(self.repeat),
+                   '--seed', str(bounded.policy['random_seed']),
+                   '--timing-method', self.timing_method]
+        if compiled:
+            command.append('--compiled')
+        env = dict(os.environ)
+        # The parent holds the only lease; the child cannot recursively reserve
+        # the same action and runs only the existing direct reference routine.
+        env.pop(PATH_ENV, None);env.pop(SHA_ENV, None)
+        try:
+            with self.lock_manager:
+                result = run(owned_reference_run, command, kind='optimization_reference',
+                    directory=self.artifacts_dir / 'controlled_processes', inputs=(problem_file,), outputs=(output,),
+                    report_path=output.with_suffix('.process.json'), cleanup_reservation_s=5,
+                    capture_output=True, text=True, env=env, cwd=str(Path(__file__).resolve().parents[3]),
+                    timeout=float(os.environ.get('KERNELAGENT_OPTIMIZATION_BENCHMARK_TIMEOUT_S', '300')))
+                if result.returncode != 0:
+                    raise RuntimeError('Bounded reference child failed; raw process evidence retained')
+                observation = json.loads(output.read_text())
+                measured = observation.get('time_ms')
+                if type(measured) not in (int, float) or not math.isfinite(measured) or measured <= 0:
+                    raise ValueError('Bounded reference lacks a finite positive measurement')
+                return observation
+        except BaseException as exc:
+            bounded.hold(str(exc))
+            raise
 
     def benchmark_pytorch(
         self,
@@ -242,6 +302,9 @@ class Benchmark:
                 - time_ms: Mean time in ms
                 - stats: Full timing statistics (mean, std, min, max, all_times, etc.)
         """
+        from kernelbench_runner.optimization_process import control
+        if control() is not None:
+            return self._bounded_reference(problem_file, dtype, compiled=False)
         model = inputs = None
         try:
             with self.lock_manager:
@@ -308,6 +371,9 @@ class Benchmark:
                 - time_ms: Mean time in ms
                 - stats: Full timing statistics (mean, std, min, max, all_times, etc.)
         """
+        from kernelbench_runner.optimization_process import control
+        if control() is not None:
+            return self._bounded_reference(problem_file, dtype, compiled=True)
         model = inputs = None
         try:
             with self.lock_manager:

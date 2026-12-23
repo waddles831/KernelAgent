@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path
+from kernel_memory.code_structure import loop_structure
 
 PROTOCOL = 'quality-v2'
 # Operation hints are source evidence, never claims about measured bottlenecks.
@@ -79,6 +80,7 @@ def code_evidence(source, limit=1800):
                if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
                for target in n.targets if isinstance(target, ast.Name) and target.id.startswith('BLOCK')}
     return {'sha256':hashlib.sha256(source.encode()).hexdigest(),
+            'loop_structure':loop_structure(source),
             'implementation_facts': {'triton_primitives': primitives, 'block_constants': configs},
             'excerpt':text[:limit], 'truncated':len(full_text)>limit,
             'scope':'actual source excerpt, not an inferred transformation'}
@@ -88,6 +90,13 @@ def enrich_records(task_record, attempts, result, raw_evidence):
     protocol=(task_record.get('task_features') or {}).get('memory_protocol',PROTOCOL)
     task_record['memory_protocol']=protocol
     if protocol=='quality-v5':task_record['memory_decision']=result.get('metadata',{}).get('kernelagent',{}).get('memory_decision')
+    generation = result.get('metadata', {}).get('kernelagent', {})
+    if generation.get('route') == 'kernelagent_timed_all':
+        task_record['generation_provenance'] = {
+            'protocol': 'timed-all-v1',
+            'candidate_origin': generation.get('selected_candidate_origin'),
+            'source_execution': generation.get('selected_source_execution'),
+            'scope': 'Selected initial candidate origin; later optimization may change the final program.'}
     validation=result.get('metadata',{}).get('benchmark',{}).get('metadata',{}).get('semantic_validation') or {}
     if validation.get('contract') in ('semantic-v2','semantic-v3'):
         task_record['verification_contract']=validation['contract']
@@ -135,12 +144,17 @@ def enrich_records(task_record, attempts, result, raw_evidence):
                 if source:
                     record['code_evidence']=code_evidence(source)
                     record['candidate_sha256']=record['code_evidence']['sha256']
+                    resources = attempt.get('compiler_resources')
+                    if resources is not None:
+                        if resources.get('source_sha256') != record['candidate_sha256']:
+                            raise ValueError('Compiler resource evidence source mismatch')
+                        record['code_evidence']['compiler_resources'] = resources
                     from kernel_memory.collector import detect_transformation_tags
                     record['transformation_tags'] = detect_transformation_tags(attempt, source)
                     reference = attempt.get('timing_reference_source')
                     if reference:
                         record['measurement']['reference_candidate_sha256'] = hashlib.sha256(reference.encode()).hexdigest()
-                        record['measurement']['note'] += '; reference is the measured optimizer incumbent; source diff uses the input to code generation'
+                        record['measurement']['note'] += ('; reference is the optimizer incumbent; source diff uses the execution parent; candidate copied unchanged from owned source, not model-generated' if attempt.get('source_execution') is not None else '; reference is the measured optimizer incumbent; source diff uses the input to code generation')
                     before=attempt.get('parent_source')
                     if before:
                         record['code_evidence']['parent_sha256'] = hashlib.sha256(before.encode()).hexdigest()
@@ -152,7 +166,7 @@ def enrich_records(task_record, attempts, result, raw_evidence):
                         enrich_attempt(record,before,source)
                     if protocol=='quality-v5' and before:
                         from kernel_memory.experience_v5 import make_experience
-                        record['experience']=make_experience(record,before)
+                        record['experience']=make_experience(record,before,source)
                     record['provenance']['candidate_code_available']=True
                     record['provenance']['candidate_code_note']=('Exact candidate exported per attempt, including regressions/failures.' if attempt.get('candidate_source') else 'Historical returned best source recovered by matching the already-established candidate SHA256.')
     return task_record, attempts

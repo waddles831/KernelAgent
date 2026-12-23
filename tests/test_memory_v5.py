@@ -6,6 +6,23 @@ from kernel_memory.profile_attribution import attribute,selected_metrics,RESERVE
 from kernel_memory.experience_v5 import conditions,make_experience,applicability,diversify,parse_decision,promotion,digest,render
 
 
+def test_configuration_label_requires_unchanged_computation_structure():
+ from kernel_memory.experience_v5 import transformation_kind
+ parent='def kernel_function(x):\n    BLOCK = 32\n    return x + BLOCK\n'
+ assert transformation_kind(parent,parent.replace('32','64'))=='tile_configuration'
+ # Same primitives and a changed tile value must not hide a different operation.
+ assert transformation_kind(parent,parent.replace('32','64').replace('x + BLOCK','x * BLOCK'))=='source_rewrite'
+ assert transformation_kind(parent,None)=='source_rewrite'
+ import hashlib
+ candidate=parent.replace('32','64').replace('x + BLOCK','x * BLOCK')
+ record={'record_id':'mixed','candidate_sha256':hashlib.sha256(candidate.encode()).hexdigest(),
+         'actual_change':{'observed_facts':{'static_constants':{'before':{'BLOCK':32},'after':{'BLOCK':64}}}}}
+ experience=make_experience(record,parent,candidate)
+ assert experience['transformation']['kind']=='source_rewrite'
+ assert experience['transformation']['requires_source_adaptation'] is True
+ assert experience['reliable_gain_established'] is False
+
+
 def frame():
  return pd.DataFrame([{'ID':0,'Kernel Name':'matmul',DURATION:990.,'sm__throughput.avg.pct_of_peak_sustained_elapsed':90.,'dram__throughput.avg.pct_of_peak_sustained_elapsed':10.}, {'ID':1,'Kernel Name':'reduce_any',DURATION:10.,'sm__throughput.avg.pct_of_peak_sustained_elapsed':1.,'dram__throughput.avg.pct_of_peak_sustained_elapsed':1.}])
 

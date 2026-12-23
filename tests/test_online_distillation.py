@@ -72,6 +72,130 @@ def test_refuses_uncommitted_or_changed_source(tmp_path):
         read_prior(store, 2)
 
 
+def test_owned_snapshot_membership_overrides_numeric_order(tmp_path):
+    store = store_at(tmp_path / 'memory')
+    seed(store, 56)
+    consolidate_task(store, 56, model)
+    assert read_prior(store, 7) == []  # Legacy behavior preserved.
+    assert len(read_prior(store, 7, prior_task_ids=frozenset({56}))) == 1
+    assert read_prior(store, 7, prior_task_ids=frozenset()) == []
+    assert read_prior(store, 56, prior_task_ids=frozenset({56})) == []
+    item = {'source_id': 'final56', 'evidence_ids': ['final56']}
+    attach_hypotheses(store, [item], 7, prior_task_ids=frozenset({56}))
+    assert len(item['distilled_hypotheses']) == 1
+
+
+def test_source_hypothesis_gets_committed_target_rejection_without_promotion(tmp_path):
+    store = store_at(tmp_path / 'memory')
+    seed(store, 1)
+    consolidate_task(store, 1, model)
+    seed(store, 56)
+    seed(store, 82)
+    for task in (56, 7, 82):
+        store.append_attempts([{'record_id': f'use{task}', 'task_id': task,
+            'correctness_status': 'internal_failed', 'measurement': {'available': False},
+            'memory_decision': {'status': 'reported', 'decision': {'decision': 'reject_all'},
+                'exposure': {'task_id': task, 'memory_namespace_id': 'own',
+                             'delivered_source_ids': ['final1']}}}])
+    item = {'source_id': 'final1', 'evidence_ids': ['final1']}
+    unrelated = {'source_id': 'other', 'evidence_ids': ['other']}
+    attach_hypotheses(store, [item, unrelated], 7, prior_task_ids=frozenset({1, 56}))
+    hypothesis = item['distilled_hypotheses'][0]
+    linked = hypothesis['later_target_observations']
+    assert [row['target_task_id'] for row in linked] == [56]
+    assert linked[0]['self_reported_decision']['decision'] == 'reject_all'
+    assert linked[0]['measurement']['available'] is False
+    assert 'not proof' in linked[0]['scope']
+    assert hypothesis['reliable_gain_established'] is False
+    assert unrelated['distilled_hypotheses'] == []
+
+
+def test_shuffled_association_preserves_owned_hypothesis_and_excludes_future(tmp_path):
+    store = store_at(tmp_path / 'memory')
+    for task, family in ((2, 'matmul'), (53, 'reduction'), (82, 'other')):
+        store.append_task_results([{'record_id': f'final{task}', 'task_id': task,
+            'task_features': {'op_hints': [family]}, 'correctness_status': 'project_failed'}])
+        consolidate_task(store, task, model)
+    before = read_prior(store, 8, prior_task_ids=frozenset({2, 53}))
+    originals = {r['source_task_id']: r['hypotheses'] for r in before}
+    items = [{'source_id': f'final{t}', 'evidence_ids': [f'final{t}']} for t in (2, 53)]
+    attach_hypotheses(store, items, 8, prior_task_ids=frozenset({2, 53}), control='shuffled')
+    assert [i['distilled_hypotheses'][0]['source_task_id'] for i in items] == [53, 2]
+    for item, origin in zip(items, (53, 2)):
+        assert item['distilled_hypotheses'][0]['content'] == originals[origin][0]
+        assert item['hypothesis_control']['bindings'][0]['different_known_family']
+        assert item['distilled_hypotheses'][0]['reliable_gain_established'] is False
+    assert read_prior(store, 8, prior_task_ids=frozenset({2, 53})) == before
+    singleton = [{'source_id': 'final2', 'evidence_ids': ['final2']}]
+    attach_hypotheses(store, singleton, 8, prior_task_ids=frozenset({2}), control='shuffled')
+    assert singleton[0]['distilled_hypotheses'] == []
+    assert singleton[0]['hypothesis_control']['status'] == 'no_eligible_distinct_source'
+
+
+def test_blocked_automatic_control_payload_and_identity(tmp_path):
+    from kernelbench_runner.config import RunnerConfig
+    from kernelbench_runner.runner import _child_memory_payload
+    from kernel_memory.integration import make_memory_config
+    from utils.protocol_contract import prefix_identity
+    cfg = RunnerConfig(memory_mode='continual', memory_protocol='quality-v5',
+        memory_distillation_protocol='mechanism-facts-v1', memory_hypothesis_control='shuffled',
+        memory_hypothesis_delivery=True, evaluation_protocol='semantic-v3',
+        llm_policy='phase-v2', fair_comparison=True, invocation_protocol='explicit-state-v1',
+        response_cache_dir=str(tmp_path / 'cache'), memory_dir=str(tmp_path / 'memory'),
+        task_ids=[2,53,21,8,47,48], memory_folds=[[2,53],[8,47]], memory_held_out_ids=[21,48])
+    cfg.validate()
+    identity = prefix_identity(cfg)
+    restored = make_memory_config(_child_memory_payload(cfg.memory_config()))
+    assert restored.extra['hypothesis_control'] == 'shuffled'
+    cfg.memory_hypothesis_control = 'linked'
+    assert prefix_identity(cfg) != identity
+    cfg.memory_hypothesis_control = 'shuffled'
+    cfg.memory_distillation_protocol = 'off'
+    with pytest.raises(ValueError, match='active owned automatic'):
+        cfg.validate()
+
+
+def test_final_case_links_only_exact_verified_attempt_candidate(tmp_path):
+    import copy
+    import hashlib
+    store = store_at(tmp_path / 'memory')
+    sha = hashlib.sha256(b'exact source').hexdigest()
+    store.append_task_results([{'record_id': 'final53', 'task_id': 53,
+        'correctness_status': 'project_passed', 'verification_contract': 'semantic-v3',
+        'verification_passed': True, 'code_evidence': {'sha256': sha}}])
+    for rid, candidate in [('matching', sha), ('different', 'other-code')]:
+        store.append_attempts([{'record_id': rid, 'task_id': 53, 'phase': 'optimization',
+            'correctness_status': 'internal_passed', 'verification_contract': 'semantic-v3',
+            'verification_passed': True, 'candidate_sha256': candidate,
+            'code_evidence': {'sha256': candidate}}])
+    def call(prompt):
+        data = json.loads(model(prompt)[0]); template = data['hypotheses'][0]
+        data['hypotheses'] = []
+        for rid in ('matching', 'different'):
+            h = copy.deepcopy(template); h['evidence_ids'] = [rid]
+            h['observations'] = [{'record_id': rid, 'path': '/correctness_status', 'value': 'internal_passed'}]
+            h['preconditions'][0]['evidence_ids'] = [rid]
+            data['hypotheses'].append(h)
+        return json.dumps(data), {'model': 'test'}
+    consolidate_task(store, 53, call)
+    item = {'kind': 'task_result', 'source_id': 'final53', 'evidence_ids': ['final53'],
+            'source_task_ids': [53], 'memory_namespace_id': 'own',
+            'verification_contract': 'semantic-v3', 'code_evidence': {'sha256': sha}}
+    legacy = copy.deepcopy(item)
+    attach_hypotheses(store, [legacy], 8, prior_task_ids=frozenset({53}), exact_code_links=False)
+    assert legacy['distilled_hypotheses'] == []
+    linked = copy.deepcopy(item)
+    attach_hypotheses(store, [linked], 8, prior_task_ids=frozenset({53}))
+    assert linked['hypothesis_code_binding']['attempt_record_ids'] == ['matching']
+    assert [h['content']['evidence_ids'] for h in linked['distilled_hypotheses']] == [['matching']]
+    assert linked['distilled_hypotheses'][0]['reliable_gain_established'] is False
+    for change in ({'memory_namespace_id': 'foreign'}, {'source_task_ids': [2]},
+                   {'code_evidence': {'sha256': 'other-code'}}, {'verification_contract': 'legacy'}):
+        bad = dict(item, **change)
+        attach_hypotheses(store, [bad], 8, prior_task_ids=frozenset({53}))
+        assert bad['distilled_hypotheses'] == []
+
+
 def test_prefix_does_not_copy_future_hypotheses(tmp_path):
     source = store_at(tmp_path / 'source')
     seed(source, 1)
@@ -127,7 +251,8 @@ def test_distillation_is_a_separate_prefix_protocol_identity():
         baseline.validate()
 
 
-def test_parent_provider_uses_scoped_budget_logs_and_restores_environment(tmp_path, monkeypatch):
+@pytest.mark.parametrize('retry_policy', ['per-attempt-v1', 'single-attempt-v1'])
+def test_parent_provider_uses_scoped_budget_logs_and_restores_environment(tmp_path, monkeypatch, retry_policy):
     import os
     from types import SimpleNamespace
     from kernel_memory.online_distillation import provider_call
@@ -139,6 +264,7 @@ def test_parent_provider_uses_scoped_budget_logs_and_restores_environment(tmp_pa
 
     def get_response(self, model, messages, **kwargs):
         assert os.environ['KERNELAGENT_LLM_POLICY'] == 'phase-v2'
+        assert os.environ['KERNELAGENT_REQUEST_RETRY_POLICY'] == retry_policy
         assert os.environ['KERNELAGENT_LLM_EVENTS'] == str(tmp_path / 'events.jsonl')
         assert os.environ['KERNELAGENT_RESPONSE_CACHE_DIR'] == str(tmp_path / 'cache')
         params = self._build_api_params(model, messages, **kwargs)
@@ -150,14 +276,16 @@ def test_parent_provider_uses_scoped_budget_logs_and_restores_environment(tmp_pa
     monkeypatch.setattr(OpenAICompatibleProvider, '_initialize_client', initialize)
     monkeypatch.setattr(OpenAICompatibleProvider, 'get_response', get_response)
     monkeypatch.setenv('KERNELAGENT_LLM_POLICY', 'legacy')
+    monkeypatch.setenv('KERNELAGENT_REQUEST_RETRY_POLICY', 'shared-deadline-v1')
     monkeypatch.setenv('KERNELAGENT_PHASE_TIMEOUTS', '{"analysis":1}')
     monkeypatch.delenv('KERNELAGENT_LLM_EVENTS', raising=False)
     call = provider_call(model='deepseek-flash', api_key_env='DEEPSEEK_API_KEY',
                          base_url='https://api.deepseek.com', events_path=tmp_path / 'events.jsonl',
-                         cache_dir=tmp_path / 'cache')
+                         cache_dir=tmp_path / 'cache', retry_policy=retry_policy)
     text, meta = call('test')
     assert text == '{}' and 'content' not in meta
     assert os.environ['KERNELAGENT_LLM_POLICY'] == 'legacy'
+    assert os.environ['KERNELAGENT_REQUEST_RETRY_POLICY'] == 'shared-deadline-v1'
     assert os.environ['KERNELAGENT_PHASE_TIMEOUTS'] == '{"analysis":1}'
     assert 'KERNELAGENT_LLM_EVENTS' not in os.environ
 

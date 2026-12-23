@@ -106,6 +106,7 @@ class OptimizationWorker:
         templates: dict[str, str] | None = None,
         # Cross-task memory config (read-only retrieval inside the worker) ──
         memory_config: dict[str, Any] | None = None,
+        pairing_config: dict[str, Any] | None = None,
     ):
         """
         Initialize the optimization worker.
@@ -237,6 +238,10 @@ class OptimizationWorker:
 
         # Initialize components
         self._init_components()
+        self.pairing_state = None
+        if pairing_config:
+            from kernelbench_runner.optimization_pairing import install
+            self.pairing_state = install(self, pairing_config)
 
     def _setup_logging(self) -> None:
         """Setup worker-specific logging."""
@@ -452,12 +457,25 @@ class OptimizationWorker:
             prior_reflexions=self.prior_reflexions,
         )
 
-        # Run optimization
-        return orchestrator.optimize_kernel(
-            kernel_code=kernel_code,
-            problem_file=problem_file,
-            test_code=test_code,
-            known_kernel_time=known_kernel_time,
-            max_opt_rounds=max_opt_rounds,
-            baseline_metrics=baseline_metrics,
-        )
+        # Run optimization. Paired provider failures cannot be hidden by a
+        # component's legacy fallback (notably reflexion).
+        state = getattr(self, 'pairing_state', None)
+        if state:
+            state.begin(kernel_code, max_opt_rounds)
+            orchestrator.pairing_state = state
+        try:
+            result = orchestrator.optimize_kernel(
+                kernel_code=kernel_code,
+                problem_file=problem_file,
+                test_code=test_code,
+                known_kernel_time=known_kernel_time,
+                max_opt_rounds=max_opt_rounds,
+                baseline_metrics=baseline_metrics,
+            )
+            if state:
+                state.finish(result)
+            return result
+        except Exception as exc:
+            if state:
+                state.fail(exc)
+            raise

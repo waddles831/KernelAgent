@@ -1,0 +1,45 @@
+{
+  "assumptions": "Normal residuals,task-level independence after averaging seeds,homoscedastic sigma on log latency advantage,no correction for family clustering;optimistic planning only,not a power guarantee",
+  "target_alpha": 0.05,
+  "power": 0.8,
+  "model_columns": [
+    "intercept",
+    "exposure/60",
+    "conv",
+    "loss",
+    "matmul",
+    "norm",
+    "pooling",
+    "reduction",
+    "scan",
+    "opportunity"
+  ],
+  "target_count": 80,
+  "mde_multiplier": {
+    "slope": 1.0682793703112365,
+    "opportunity": 0.8277873998167358,
+    "heldoutmean": 0.6264534992459171
+  },
+  "sigma_sensitivity": [
+    {
+      "sigma": 0.1,
+      "slope_MDE_log": 0.10682793703112366,
+      "opportunity_MDE_log": 0.08277873998167358,
+      "heldout_MDE_log": 0.06264534992459171
+    },
+    {
+      "sigma": 0.2,
+      "slope_MDE_log": 0.21365587406224731,
+      "opportunity_MDE_log": 0.16555747996334716,
+      "heldout_MDE_log": 0.12529069984918342
+    },
+    {
+      "sigma": 0.3,
+      "slope_MDE_log": 0.32048381109337093,
+      "opportunity_MDE_log": 0.24833621994502073,
+      "heldout_MDE_log": 0.18793604977377512
+    }
+  ],
+  "five_percent_target_log": 0.04879016416943204,
+  "sigma_source": "Assumed planning sensitivity,NOT estimated from current medium; no outcome data used"
+}

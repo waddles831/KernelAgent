@@ -33,6 +33,10 @@ import os
 import sys
 from pathlib import Path
 
+# Direct script execution must use this checkout, not an installed older agent.
+_THIS_REPOSITORY = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(_THIS_REPOSITORY))
+
 if __package__:
     from .timing import import_module, load_kernel_function, load_problem_interface, prepare_inputs
 else:
@@ -524,14 +528,17 @@ def main():
         sys.exit(1)
 
     # Verify kernel executes
+    from triton_kernel_agent.opt_worker_component.benchmarking.compiler_resources import capture_launches
+    resources = None
     try:
-        out = _run_once(kernel_fn, inputs, kernel_init_args, kernel_name)
+        with capture_launches(args.kernel.read_text()) as resources:
+            out = _run_once(kernel_fn, inputs, kernel_init_args, kernel_name)
         if not args.quiet:
             print(f"✓ {kernel_name} executes successfully")
             print(f"  Output shape: {out.shape}, dtype: {out.dtype}")
     except Exception as exc:
         print(f"❌ {kernel_name} failed: {exc}")
-        results["kernels"][kernel_name] = {"time_ms": float("inf"), "error": str(exc)}
+        results["kernels"][kernel_name] = {"time_ms": float("inf"), "error": str(exc), "compiler_resources": resources}
         if args.json:
             _save_results(results, args.json)
         sys.exit(1)
@@ -549,10 +556,11 @@ def main():
         )
     except Exception as exc:
         results["kernels"][kernel_name] = {"time_ms": float("inf"), "error": str(exc)}
+        results["kernels"][kernel_name]['compiler_resources'] = resources
         if args.json:
             _save_results(results, args.json)
         raise
-    results["kernels"][kernel_name] = {"time_ms": kernel_time, "path": str(args.kernel)}
+    results["kernels"][kernel_name] = {"time_ms": kernel_time, "path": str(args.kernel), "compiler_resources": resources}
 
     # Calculate speedup
     if baseline_time is not None and kernel_time != float("inf"):

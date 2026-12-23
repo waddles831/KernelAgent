@@ -32,6 +32,10 @@ def _parser() -> argparse.ArgumentParser:
         )
     )
     parser.add_argument("--config", type=Path, help="JSON runner configuration")
+    parser.add_argument('--resume-in-place', action='store_true', default=None,
+                        help='Continue the same paused blocked run without repeating completed tasks')
+    parser.add_argument('--pause-after-task-id', type=int,
+                        help='Pause after this complete prequential/held-out block boundary')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument(
         "--task-id", type=int, action="append", help="L1 task ID; may repeat"
@@ -155,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
             value = args_dict.get(field.name)
             if value is not None:
                 setattr(config, field.name, value)
+        if args.resume_in_place and args.pause_after_task_id is None:
+            config.pause_after_task_id = None
         if args.task_id is not None:
             config.task_ids = args.task_id
             config.task_range = None

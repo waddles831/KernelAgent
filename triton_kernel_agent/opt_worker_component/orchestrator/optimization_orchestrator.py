@@ -97,35 +97,48 @@ class OptimizationAttempt:
     memory_decision: dict | None = None
     before_state: dict | None = None
     after_state: dict | None = None
+    compiler_resources: dict | None = None
+    candidate_origin: str = "model"
+    source_execution: dict | None = None
 
     def format_for_prompt(self) -> str:
         """Format attempt for inclusion in optimization prompt."""
         status = "✓ IMPROVED" if self.is_improvement else "✗ NO IMPROVEMENT"
-        if not self.passed_verification:
+        if not self.passed_verification or (self.source_execution is not None and self.failure_stage):
             status = "✗ FAILED " + (self.failure_stage or "verification").upper()
 
         perf_change = f"{abs(self.improvement_pct):.1f}% {'faster' if self.improvement_pct > 0 else 'slower'}"
 
         lines = [
             f"#### Attempt {self.round_num} (Worker {self.worker_id}) [{status} {perf_change}]",
-            f"**Prescription Applied**: `{self.bottleneck_category}` tier",
+            f"**Diagnosed category**: `{self.bottleneck_category}`",
         ]
 
+        if self.source_execution is not None:
+            lines.append('**Executed source (not a model adoption report)**: ' + str(self.source_execution))
         if self.config_changes:
             config_str = ", ".join(f"{k}={v}" for k, v in self.config_changes.items())
             lines.append(f"**Config**: {config_str}")
 
-        lines.append(f"**Root Cause**: {self.root_cause}")
-        lines.append(f"**Fix Applied**: {self.recommended_fix}")
+        lines.append(f"**Diagnosis hypothesis**: {self.root_cause}")
+        lines.append(f"**Suggested fix (not proof of actual change)**: {self.recommended_fix}")
+        from .source_feedback import source_feedback
+        lines.append('**Actual candidate change**:\n' + source_feedback(
+            self.parent_source, self.candidate_source))
+        from ..benchmarking.compiler_resources import format_resources
+        lines.append(format_resources(self.compiler_resources, self.candidate_source))
 
-        if self.passed_verification:
+        if self.passed_verification and (self.source_execution is None or not self.failure_stage):
             lines.append(
                 f"**Performance**: {self.time_before_ms:.4f}ms → {self.time_after_ms:.4f}ms ({perf_change})"
             )
-            lines.append(
-                f"**NCU SOL (% of Peak)**: Combined: {self.combined_sol_pct:.1f}%, "
-                f"Compute: {self.compute_sol_pct:.1f}%, Memory: {self.memory_sol_pct:.1f}%"
-            )
+            if self.source_execution is not None:
+                lines.append("**NCU SOL**: not observed for this direct source attempt.")
+            else:
+                lines.append(
+                    f"**NCU SOL (% of Peak)**: Combined: {self.combined_sol_pct:.1f}%, "
+                    f"Compute: {self.compute_sol_pct:.1f}%, Memory: {self.memory_sol_pct:.1f}%"
+                )
         else:
             lines.append(
                 f"**Error**: {self.error_message[:200] if self.error_message else 'Unknown'}"
@@ -421,10 +434,31 @@ class OptimizationOrchestrator:
 
         # Optimization rounds
         for round_num in range(1, max_opt_rounds + 1):
+            if getattr(self, 'pairing_state', None) is not None:
+                self.pairing_state.local_round(round_num)
             self.logger.info("")
             self.logger.info("=" * 80)
             self.logger.info(f"ROUND {round_num}/{max_opt_rounds}")
             self.logger.info("=" * 80)
+
+            # One source candidate consumes this existing slot, never an extra round.
+            source_candidate = None
+            if (round_num == 1 and self.memory_bridge is not None
+                    and getattr(self.memory_bridge.config, 'extra', {}).get('source_candidate_protocol') == 'source-slot-v1'):
+                source_candidate = self.memory_bridge.executable_source_candidate()
+            if source_candidate is not None:
+                attempt = self._execute_source_slot(source_candidate, current_kernel,
+                    best_runtime_time, problem_file, test_code, round_num)
+                self._record_attempt(attempt)
+                any_verified = any_verified or attempt.passed_verification
+                if attempt.is_improvement:
+                    current_kernel = best_runtime_kernel = attempt.candidate_source
+                    best_runtime_time = attempt.time_after_ms
+                    best_runtime_sol = 0.0  # No candidate SOL profile inferred.
+                    best_round_num = round_num
+                else:
+                    current_kernel = best_runtime_kernel
+                continue
 
             # Profile and analyze bottleneck
             bottleneck_results, roofline_result, ncu_metrics = (
@@ -523,6 +557,7 @@ class OptimizationOrchestrator:
                         round_num=round_num,
                         worker_id=0,
                         candidate_source=current_kernel,
+                        local_attempts=[asdict(a) for a in recent_attempts],
                     )
                     if retrieval_error:self.logger.warning(f'[{round_num}] memory delivery unavailable: {retrieval_error}')
                 except Exception as e:
@@ -573,9 +608,9 @@ class OptimizationOrchestrator:
             with open(prompt_file, "w") as f:
                 f.write(opt_prompt)
 
-            if self.memory_bridge is not None and self.memory_bridge.config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
-                current_attempt.parent_source = current_kernel
-                current_attempt.timing_reference_source = best_runtime_kernel
+            # Short-term source feedback is identical with memory delivery on/off.
+            current_attempt.parent_source = current_kernel
+            current_attempt.timing_reference_source = best_runtime_kernel
             # Generate optimized kernel
             optimized_kernel = self._generate_optimized_kernel(opt_prompt, round_num)
             if self.memory_bridge is not None and self.memory_bridge.enabled and self.memory_bridge.config.protocol=='quality-v5':
@@ -628,6 +663,7 @@ class OptimizationOrchestrator:
                 kernel_file_round, problem_file
             )
             new_time = bench_results["time_ms"]
+            current_attempt.compiler_resources = bench_results.get("compiler_resources")
             new_ptx_hash = bench_results.get("ptx_hash")
 
             # Profile the NEW kernel to get its SOL metrics
@@ -790,6 +826,72 @@ class OptimizationOrchestrator:
             any_verified,
             best_runtime_ptx_hash=best_runtime_ptx_hash,
         )
+
+    def _execute_source_slot(self, candidate, parent, incumbent_time, problem_file, test_code, round_num):
+        import math
+        from dataclasses import asdict
+        from kernelbench_runner.timed_generation import save
+        if not math.isfinite(incumbent_time) or incumbent_time <= 0:
+            raise RuntimeError('Source slot requires a finite positive incumbent reference')
+        source = candidate['source']
+        execution = dict(candidate['execution'])
+        if hashlib.sha256(source.encode()).hexdigest() != execution['source_sha256']:
+            raise ValueError('Executable source changed before target verification')
+        attempt = OptimizationAttempt(round_num=round_num, candidate_origin='qualified_memory_source',
+            source_execution=execution, parent_source=parent, timing_reference_source=parent,
+            candidate_source=source, time_before_ms=incumbent_time,
+            bottleneck_category='unknown', recommended_fix='Evaluate unchanged qualified source on target; preserve incumbent unless faster.')
+        attempt.verification_contract = os.environ.get('KERNELAGENT_EVALUATION_PROTOCOL', 'legacy')
+        attempt.invocation_protocol = os.environ.get('KERNELAGENT_INVOCATION_PROTOCOL', 'legacy')
+        attempt.verification_test_sha256 = hashlib.sha256(test_code[0].encode()).hexdigest()
+        record_path = self.artifact_dir / 'source_slot_execution.json'
+        if record_path.exists():
+            raise FileExistsError('Existing source execution; no replacement')
+        record = {'protocol': 'source-worker-execution-v1', 'status': 'verification_started',
+                  'source': source, 'parent_source': parent, 'incumbent_time_ms': incumbent_time,
+                  'source_execution': dict(execution), 'problem_sha256': hashlib.sha256(problem_file.read_bytes()).hexdigest(),
+                  'test_code': list(test_code), 'verification_contract': attempt.verification_contract,
+                  'selection_context': {'task_id': getattr(self.memory_bridge, 'task_id', None),
+                      'task_features': getattr(self.memory_bridge, 'task_features', None),
+                      'compatibility': getattr(self.memory_bridge, 'compatibility', None)},
+                  'invocation_protocol': attempt.invocation_protocol, 'max_refine_attempts': 0}
+        save(record_path, record)
+        def finish():
+            record.update(status='completed', attempt=asdict(attempt),
+                          returned_source=source if attempt.is_improvement else parent)
+            save(record_path, record)
+            return attempt
+        path = self.artifact_dir / f'kernel_round_{round_num}.py'
+        path.write_text(source)
+        passed, checked, error = self.verification_worker.verify_with_refinement(
+            kernel_code=source, test_code=test_code,
+            problem_description=problem_file.read_text(), max_refine_attempts=0)
+        if checked != source:
+            raise RuntimeError('Source slot verification modified the qualified implementation')
+        record['verification'] = {'passed': passed, 'checked_sha256': hashlib.sha256(checked.encode()).hexdigest(), 'error': error}
+        attempt.passed_verification = passed
+        if not passed:
+            attempt.failure_stage = 'verification'
+            attempt.error_message = error
+            execution['outcome'] = 'target_verification_failed'
+            return finish()
+        record['status'] = 'measurement_started'
+        save(record_path, record)
+        measured = self.benchmarker.benchmark_kernel(path, problem_file)
+        record['measurement'] = measured
+        time = measured.get('time_ms')
+        if not isinstance(time, (int, float)) or isinstance(time, bool) or not math.isfinite(time) or time <= 0:
+            attempt.failure_stage = 'benchmark'
+            attempt.time_after_ms = float('inf')
+            attempt.error_message = str(measured.get('error') or 'No finite positive source latency')
+            execution['outcome'] = 'target_timing_failed'
+            return finish()
+        attempt.time_after_ms = time
+        attempt.compiler_resources = measured.get('compiler_resources')
+        attempt.is_improvement = time < incumbent_time
+        attempt.improvement_pct = (incumbent_time-time)/incumbent_time*100
+        execution['outcome'] = 'accepted' if attempt.is_improvement else 'rejected_no_runtime_gain'
+        return finish()
 
     def _record_attempt(self, attempt: OptimizationAttempt) -> None:
         self.attempt_history.append(attempt)
@@ -985,6 +1087,7 @@ class OptimizationOrchestrator:
         Returns:
             Dict with efficiency_pct, roofline_result, ncu_metrics, or None if profiling fails
         """
+        from kernelbench_runner.optimization_process import control
         try:
             # Write kernel to temp file for profiling
             kernel_file = self.artifact_dir / f"kernel_round_{round_num}_sol.py"
@@ -995,6 +1098,8 @@ class OptimizationOrchestrator:
             )
 
             if profiler_results is None or not profiler_results.metrics:
+                if control() is not None:
+                    raise RuntimeError('Bounded SOL profile missing; no continuation')
                 return None
 
             ncu_metrics = profiler_results.metrics
@@ -1013,6 +1118,10 @@ class OptimizationOrchestrator:
             }
 
         except Exception as e:
+            bounded = control()
+            if bounded is not None:
+                bounded.hold(str(e))
+                raise
             self.logger.warning(f"[{round_num}] SOL profiling failed: {e}")
             return None
 
@@ -1150,6 +1259,8 @@ class OptimizationOrchestrator:
             self.logger.warning(
                 f"[{attempt.round_num}] Failed to generate reflexion: {e}"
             )
+            if getattr(self, 'pairing_state', None) is not None:
+                self.pairing_state.healthy()
             return self._fallback_reflexion(attempt)
 
     def _fallback_reflexion(

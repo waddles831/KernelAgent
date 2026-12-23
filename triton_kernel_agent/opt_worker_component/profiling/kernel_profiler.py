@@ -56,6 +56,7 @@ class ProfilerMetadata:
     ncu_version: str | None
     cache_key: str | None = None
     reused_from: dict[str, Any] | None = None
+    owned_process: dict[str, Any] | None = None
 
 
 @dataclass
@@ -225,6 +226,7 @@ class KernelProfiler:
                 round_num=round_num, timestamp=datetime.utcnow().isoformat() + "Z",
                 ncu_version=self.ncu_version, cache_key=cache_key,
                 reused_from=asdict(cached.metadata),
+                owned_process=cached.metadata.owned_process,
             )
             self._save_profiler_results(results)
             self.logger.info(f"[Round {round_num}] Reusing exact successful NCU profile {cache_key[:12]} (no NCU launch)")
@@ -252,9 +254,43 @@ class KernelProfiler:
             self.logger.info(f"[Round {round_num}] Acquired profiling semaphore")
 
         try:
-            results = self._profile_kernel_impl(
-                wrapper_file, kernel_file, problem_file, round_num, max_retries
-            )
+            from kernelbench_runner.generation_control import from_environment
+            control = from_environment()
+            if control is None:
+                results = self._profile_kernel_impl(
+                    wrapper_file, kernel_file, problem_file, round_num, max_retries
+                )
+            else:
+                # Keep the lease outside the legacy retry/fallback handlers.
+                # A failed original profile is an exhausted action, never a
+                # second NCU draw or an apparently valid partial worker result.
+                import uuid
+                evidence = self.logs_dir / f'controlled_profile_{uuid.uuid4().hex}.json'
+                with control.action('optimization_profile', evidence) as reservation:
+                    reservation['process_timeout_s'] = self.ncu_timeout_seconds
+                    reservation['cleanup_reservation_s'] = 5
+                    available = reservation['wall_reservation_s'] - (control.now() - reservation['started_monotonic'])
+                    if not 0 < self.ncu_timeout_seconds + 5 < available:
+                        raise ValueError('NCU timeout does not fit reserved wall time')
+                    reservation['kernel_sha256'] = hashlib.sha256(kernel_file.read_bytes()).hexdigest()
+                    reservation['problem_sha256'] = hashlib.sha256(problem_file.read_bytes()).hexdigest()
+                    try:
+                        results = self._profile_kernel_impl(
+                            wrapper_file, kernel_file, problem_file, round_num, 1
+                        )
+                    except BaseException as exc:
+                        if hasattr(exc, 'owned_process'):
+                            reservation['owned_process'] = exc.owned_process
+                        raise
+                    if results is None or not results.metrics:
+                        raise RuntimeError('Bounded optimization profile failed; no retry/fallback')
+                    results.metadata.cache_key = cache_key
+                    from utils.owned_subprocess import verify as verify_ownership
+                    verify_ownership(results.metadata.owned_process, returncode=0)
+                    self._save_profiler_results(results)
+                    from kernelbench_runner.timed_generation import save
+                    save(evidence, results.to_dict())
+                    reservation['profile_evidence_sha256'] = hashlib.sha256(evidence.read_bytes()).hexdigest()
             if results is not None and results.metrics:
                 results.metadata.cache_key = cache_key
                 self._save_profiler_results(results)
@@ -274,7 +310,8 @@ class KernelProfiler:
         max_retries: int,
     ) -> ProfilerResults | None:
         """Internal implementation of profile_kernel (called with semaphore held)."""
-
+        from kernelbench_runner.optimization_process import control
+        bounded = control() is not None
         for attempt in range(1, max_retries + 1):
             try:
                 self.logger.info(
@@ -283,6 +320,9 @@ class KernelProfiler:
 
                 # Profile with NCU
                 csv_file = f"ncu_round_{round_num}.csv"
+                if bounded:
+                    import uuid
+                    csv_file = f'ncu_round_{round_num}_{uuid.uuid4().hex}.csv'
                 attributed = os.environ.get('KERNELAGENT_PROFILE_PROTOCOL') == 'launch-attribution-v1'
                 capture_file = wrapper_file.with_suffix('.capture.json')
                 capture_file.unlink(missing_ok=True)
@@ -308,6 +348,10 @@ class KernelProfiler:
                     metrics = json.loads(metrics_to_prompt(metrics_df))
 
                 # Build ProfilerResults
+                from kernelbench_runner.optimization_process import control
+                ownership = None
+                if control() is not None:
+                    ownership = json.loads(csv_path.with_suffix('.owned_index.json').read_text())
                 results = ProfilerResults(
                     metrics_df=metrics_df,
                     metrics=metrics,
@@ -317,6 +361,7 @@ class KernelProfiler:
                         round_num=round_num,
                         timestamp=datetime.utcnow().isoformat() + "Z",
                         ncu_version=self.ncu_version,
+                        owned_process=ownership,
                     ),
                 )
 
@@ -327,10 +372,14 @@ class KernelProfiler:
                 return results
 
             except FileNotFoundError as e:
+                if bounded:
+                    raise
                 self.logger.error(f"❌ File not found during profiling: {e}")
                 return None
 
             except subprocess.TimeoutExpired:
+                if bounded:
+                    raise
                 is_final_attempt = attempt >= max_retries
                 if is_final_attempt:
                     self.logger.error(
@@ -347,6 +396,8 @@ class KernelProfiler:
                     continue
 
             except json.JSONDecodeError as e:
+                if bounded:
+                    raise
                 is_final_attempt = attempt >= max_retries
                 if is_final_attempt:
                     self.logger.error(
@@ -361,6 +412,8 @@ class KernelProfiler:
                     continue
 
             except Exception as e:
+                if bounded:
+                    raise
                 is_final_attempt = attempt >= max_retries
                 if is_final_attempt:
                     self.logger.error(

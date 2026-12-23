@@ -126,7 +126,13 @@ def prepare_recovery(batch, config, timeout, index, name=None):
     cfg=read(config);prefix=timeout['prefix']
     if cfg.get('output_root') and (Path(cfg['output_root'])/cfg['experiment_name']).resolve()!=Path(timeout['run']).resolve():
         raise ValueError('Recovery source is not the run named by this controller configuration')
-    if cfg.get('optimize',True) and any(not optimized(r) for r in prefix):raise ValueError('Invalid optimization prefix')
+    if cfg.get('optimize',True):
+        rounds = cfg.get('optimization_rounds', 3)
+        for row in prefix:
+            evidence = row.get('metadata', {}).get('optimization') or {}
+            if row.get('agent_success') and not (evidence.get('success') and evidence.get('optimized')
+                    and evidence.get('total_rounds') == rounds and not evidence.get('error')):
+                raise ValueError('Invalid optimization prefix for configured round budget')
     recovery=batch/(name or f'recovery_{index:02d}');recovery.mkdir();(recovery/'configs').mkdir()
     src=timeout['run'];dst=recovery/'prefix'
     (dst/'kernels').mkdir(parents=True);(dst/'logs').mkdir()

@@ -44,10 +44,23 @@ class RunnerConfig:
     benchmark_cache_policy: str = 'legacy'
     evaluation_protocol: str = 'legacy'
     resume_prefix_dir: str | None = None
+    # Operational only: continue the same directory/namespace at a saved block
+    # boundary. Never used to fork a new scientific trajectory.
+    resume_in_place: bool = False
+    pause_after_task_id: int | None = None
     # Verify generated kernels against the project evaluator's contract test
     # (seeded float32, allclose 1e-3, output dtype match) instead of an
     # LLM-generated test.
     generation_project_contract: bool = True
+    generation_selection_protocol: str = 'legacy'
+    memory_initial_source_protocol: str = 'off'
+    memory_generation_anchor_protocol: str = 'off'
+    generation_control_path: str | None = None
+    generation_control_sha256: str | None = None
+    generation_pair_cache_dir: str | None = None
+    generation_pair_id: str | None = None
+    optimization_pair_protocol: str = 'off'
+    compiler_cache_protocol: str = 'legacy'
     fair_comparison: bool = False
     response_cache_dir: str | None = None
     invocation_protocol: str = "legacy"
@@ -90,8 +103,15 @@ class RunnerConfig:
     memory_retrieval_seed: int = 42
     memory_protocol: str = "v1"
     memory_distillation_protocol: str = "off"
+    campaign_stop_file: str | None = None
+    transport_error_hold_file: str | None = None
     memory_semantic_selection_protocol: str = "off"
+    memory_semantic_pool_protocol: str = "score-prefix-v1"
+    memory_source_context_protocol: str = "off"
+    memory_proposal_evidence_protocol: str = "off"
+    memory_source_candidate_protocol: str = "off"
     memory_hypothesis_delivery: bool = True
+    memory_hypothesis_control: str = 'linked'
     memory_namespace_id: str | None = None
     memory_mode: str = "off"
     memory_dir: str | None = None  # Allocated under the new run, never a shared fallback.
@@ -102,6 +122,9 @@ class RunnerConfig:
     memory_include_failures: bool = True
     memory_allow_foreign_compat: bool = False
     memory_record_generation_traces: bool = False
+    # Explicit blocked-prequential schedule; held-out tasks never enter memory.
+    memory_folds: list[list[int]] = field(default_factory=list)
+    memory_held_out_ids: list[int] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, path: Path) -> RunnerConfig:
@@ -132,8 +155,91 @@ class RunnerConfig:
         return cls(**data)
 
     def validate(self) -> None:
+        if self.resume_in_place and (not self.memory_folds or self.resume_prefix_dir):
+            raise ValueError('In-place recovery requires blocked memory and no imported prefix')
+        if self.pause_after_task_id is not None:
+            from .resume_prefix import blocked_boundaries
+            if (not self.memory_folds or type(self.pause_after_task_id) is not int
+                    or self.pause_after_task_id not in blocked_boundaries(
+                        self.task_ids or [], self.memory_folds, self.memory_held_out_ids)):
+                raise ValueError('Pause task must end a complete prequential/held-out block')
+        if self.memory_folds:
+            source_ids = [t for fold in self.memory_folds for t in fold]
+            schedule = source_ids + self.memory_held_out_ids
+            if (not self.task_ids or any(not fold for fold in self.memory_folds)
+                    or len(schedule) != len(set(schedule))
+                    or set(schedule) != set(self.task_ids)
+                    or len(self.task_ids) != len(set(self.task_ids))):
+                raise ValueError('Blocked memory requires disjoint folds/held-out covering task_ids')
+            positions = {t: i for i, t in enumerate(self.task_ids)}
+            if any(fold != sorted(fold, key=positions.get) for fold in self.memory_folds):
+                raise ValueError('Fold task order must match task_ids')
+            for previous, following in zip(self.memory_folds, self.memory_folds[1:]):
+                if max(positions[t] for t in previous) >= min(positions[t] for t in following):
+                    raise ValueError('Blocked folds must complete in schedule order')
+            if self.resume_prefix_dir and (self.memory_mode != 'off'
+                    or self.memory_distillation_protocol != 'off'):
+                raise ValueError('Blocked memory recovery requires off control without distillation')
+            if self.memory_mode not in ('off', 'continual'):
+                raise ValueError('Blocked memory requires private continual memory or off control')
         from utils.timeout_contract import validate as validate_timeouts
         validate_timeouts(self)
+        if self.compiler_cache_protocol not in ('legacy', 'private-arm-v1'):
+            raise ValueError('Unknown compiler cache protocol')
+        if self.compiler_cache_protocol != 'legacy' and not self.fair_comparison:
+            raise ValueError('Private compiler cache protocol requires fair comparison')
+        if self.optimization_pair_protocol not in ('off', 'worker-phase-request-pair-v1'):
+            raise ValueError('Unknown optimization pairing protocol')
+        if self.optimization_pair_protocol != 'off' and (not self.optimize or not self.generation_pair_id):
+            raise ValueError('Optimization pairing requires O-plus and an explicit generation pair scope')
+        if bool(self.generation_pair_cache_dir) != bool(self.generation_pair_id):
+            raise ValueError('Generation pair cache root and replicate ID must be specified together')
+        if self.generation_pair_id and (self.generation_selection_protocol != 'timed-all-v1'
+                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', self.generation_pair_id)):
+            raise ValueError('Paired draws require timed generation and a safe replicate ID')
+        if self.generation_pair_id and self.llm_retry_policy not in ('single-attempt-v1', 'per-attempt-v1'):
+            raise ValueError('Attested paired generation requires explicit bounded transport provenance')
+        if self.memory_generation_anchor_protocol not in ('off', 'slot-zero-v1'):
+            raise ValueError('Unknown memory generation anchor protocol')
+        if self.memory_generation_anchor_protocol != 'off' and (
+                self.generation_selection_protocol != 'timed-all-v1' or self.candidate_count < 2
+                or self.memory_initial_source_protocol != 'off'):
+            raise ValueError('Memory anchor requires timed generation with >=2 model slots and no source replacement')
+        if bool(self.generation_control_path) != bool(self.generation_control_sha256):
+            raise ValueError('Bounded generation policy path/hash must be specified together')
+        if self.generation_control_path and (
+            self.generation_selection_protocol != 'timed-all-v1' or self.llm_retry_policy != 'single-attempt-v1'
+            or self.optimize or self.search_budget != 1
+            or self.memory_semantic_selection_protocol != 'off' or self.memory_distillation_protocol != 'off'
+        ):
+            raise ValueError('Bounded generation currently requires timed-all single-attempt O-minus/search1 without paid memory helpers')
+        if self.generation_control_path:
+            from .generation_control import Control
+            if Control(self.generation_control_path, self.generation_control_sha256).policy['gpu_id'] != self.gpu_id:
+                raise ValueError('Control admission GPU differs from execution GPU')
+        if self.llm_retry_policy == 'single-attempt-v1':
+            from urllib.parse import urlparse
+            if (not self.fair_comparison or self.llm_policy not in ('phase-v1', 'phase-v2')
+                    or urlparse(self.api_base_url or '').hostname != 'api.deepseek.com'):
+                raise ValueError('Single-attempt policy requires fair calibrated official DeepSeek endpoint')
+        if self.generation_selection_protocol not in ('legacy', 'timed-all-v1'):
+            raise ValueError('Unknown generation selection protocol')
+        if self.memory_initial_source_protocol not in ('off', 'initial-source-slot-v1'):
+            raise ValueError('Unknown initial source protocol')
+        if self.generation_selection_protocol == 'timed-all-v1' and (
+            not self.fair_comparison or self.evaluation_protocol != 'semantic-v3'
+            or self.invocation_protocol != 'explicit-state-v1' or self.llm_policy != 'phase-v2'
+            or self.starting_kernel_root is not None or not self.generation_project_contract
+            or self.correctness_allow_tf32 or not self.memory_record_generation_traces
+        ):
+            raise ValueError('Timed generation requires fresh fair semantic-v3 explicit-state-v1 phase-v2 with generation traces')
+        if self.memory_initial_source_protocol != 'off' and (
+            self.generation_selection_protocol != 'timed-all-v1'
+            or self.memory_mode != 'continual' or self.memory_protocol != 'quality-v5'
+            or self.memory_retrieval_policy != 'normal' or self.candidate_count < 2
+            or self.memory_source_candidate_protocol != 'off'
+        ):
+            raise ValueError('Initial source requires timed-all normal continual quality-v5, independent model slots and no optimizer source slot')
         if self.memory_mode=='frozen' or self.memory_snapshot_dir:
             raise ValueError('Each experiment owns an initially empty online memory; external snapshots are not runtime inputs')
         if self.evaluation_protocol not in ('legacy', 'semantic-v2', 'semantic-v3'):
@@ -228,7 +334,43 @@ class RunnerConfig:
             raise ValueError('Unknown memory distillation protocol')
         if not isinstance(self.memory_hypothesis_delivery, bool):
             raise ValueError('memory_hypothesis_delivery must be boolean')
-        if self.memory_semantic_selection_protocol not in ('off', 'semantic-applicability-v1', 'semantic-applicability-v2', 'semantic-applicability-v3'):
+        if self.memory_hypothesis_control not in ('linked', 'shuffled'):
+            raise ValueError('Unknown memory hypothesis control')
+        if self.memory_hypothesis_control != 'linked' and (
+                self.memory_distillation_protocol == 'off' or not self.memory_hypothesis_delivery
+                or self.memory_protocol != 'quality-v5' or self.memory_mode != 'continual'):
+            raise ValueError('Shuffled hypotheses require active owned automatic distillation/delivery')
+        if self.memory_proposal_evidence_protocol not in ('off', 'parent-relative-v1'):
+            raise ValueError('Unknown proposal evidence protocol')
+        if self.memory_proposal_evidence_protocol != 'off' and self.memory_source_context_protocol != 'complete-selected-v1':
+            raise ValueError('Parent-relative evidence requires complete selected context')
+        if self.memory_source_context_protocol not in ('off', 'complete-selected-v1'):
+            raise ValueError('Unknown source context protocol')
+        if self.memory_source_context_protocol != 'off' and (
+            self.memory_semantic_selection_protocol != 'semantic-applicability-v5'
+            or self.memory_retrieval_policy != 'normal' or self.memory_protocol != 'quality-v5'
+            or self.memory_mode != 'continual' or self.evaluation_protocol != 'semantic-v3'
+            or self.invocation_protocol != 'explicit-state-v1' or self.llm_policy != 'phase-v2'
+            or type(self.memory_prompt_budget_chars) is not int or self.memory_prompt_budget_chars <= 0
+        ):
+            raise ValueError('Complete source context requires normal continual semantic-v5 and a positive context cap')
+        if self.memory_source_candidate_protocol not in ('off', 'source-slot-v1'):
+            raise ValueError('Unknown executable-source candidate protocol')
+        if self.memory_source_candidate_protocol != 'off' and (
+            not self.optimize or self.optimization_strategy != 'greedy'
+            or self.memory_mode != 'continual' or self.memory_protocol != 'quality-v5'
+            or self.memory_retrieval_policy != 'normal' or self.evaluation_protocol != 'semantic-v3'
+            or self.invocation_protocol != 'explicit-state-v1' or self.llm_policy != 'phase-v2'
+        ):
+            raise ValueError('Source slot requires greedy O+ continual normal quality-v5 semantic-v3 explicit-state-v1 phase-v2')
+        if self.memory_semantic_pool_protocol not in ('score-prefix-v1', 'final-and-change-v1'):
+            raise ValueError('Unknown semantic candidate pool protocol')
+        if self.memory_semantic_pool_protocol != 'score-prefix-v1' and (
+            self.memory_semantic_selection_protocol not in ('semantic-applicability-v3', 'semantic-applicability-v4', 'semantic-applicability-v5')
+            or self.memory_retrieval_policy != 'normal'
+        ):
+            raise ValueError('Source contrasts require normal semantic selection v3/v4/v5')
+        if self.memory_semantic_selection_protocol not in ('off', 'semantic-applicability-v1', 'semantic-applicability-v2', 'semantic-applicability-v3', 'semantic-applicability-v4', 'semantic-applicability-v5'):
             raise ValueError('Unknown memory semantic selection protocol')
         if self.memory_semantic_selection_protocol != 'off' and (
             self.memory_protocol != 'quality-v5' or self.memory_mode != 'continual'
@@ -263,10 +405,19 @@ class RunnerConfig:
             allow_foreign_compat=self.memory_allow_foreign_compat,
             record_generation_traces=self.memory_record_generation_traces,
             extra={'distillation_protocol': self.memory_distillation_protocol,
+                   'request_retry_policy': 'single-attempt-v1' if self.llm_retry_policy == 'single-attempt-v1' else 'per-attempt-v1',
                    'semantic_selection_protocol': self.memory_semantic_selection_protocol,
+                   'semantic_pool_protocol': self.memory_semantic_pool_protocol,
+                   'proposal_evidence_protocol': self.memory_proposal_evidence_protocol,
+                   'source_context_protocol': self.memory_source_context_protocol,
+                   'source_candidate_protocol': self.memory_source_candidate_protocol,
                    'hypothesis_delivery': self.memory_hypothesis_delivery,
+                   'hypothesis_control': self.memory_hypothesis_control,
+                   'transport_error_hold_file': self.transport_error_hold_file,
                    'model': self.model, 'api_key_env': self.api_key_env,
                    'response_cache_dir': self.response_cache_dir,
+                   **({'control_path': self.generation_control_path,
+                       'control_sha256': self.generation_control_sha256} if self.generation_control_path else {}),
                    'api_base_url': self.api_base_url},
         )
 

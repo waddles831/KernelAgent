@@ -41,6 +41,26 @@ from triton_kernel_agent.worker_util import _call_llm, _save_debug_file
 from utils.providers.base import BaseProvider
 
 
+
+def analysis_metrics(metrics):
+    """Project raw captures to the selected kernel; keep run IDs out of prompts.
+
+    Raw captures remain unchanged in profiling artifacts. Do not round or replace
+    measured performance to manufacture paired-request equality.
+    """
+    if '__profile_attribution__' in metrics:
+        from kernel_memory.profile_attribution import selected_metrics
+        selected = selected_metrics(metrics)
+        if not selected:
+            return {'profile_attribution_status': metrics['__profile_attribution__'].get('status', 'unknown')}
+    else:
+        nested = {k: v for k, v in metrics.items()
+                  if isinstance(v, dict) and not k.startswith(('at::', 'void at::'))}
+        selected = next(iter(nested.values())) if len(nested) == 1 else metrics
+    run_fields = {'Process ID', 'Context', 'Stream', 'ID'}
+    return {k: v for k, v in selected.items()
+            if k not in run_fields and not k.startswith('__')}
+
 class BottleneckAnalyzer:
     """LLM-based bottleneck analyzer using NCU metrics."""
 
@@ -120,7 +140,7 @@ class BottleneckAnalyzer:
 
         prompt = build_bottleneck_prompt(
             kernel_code=kernel_code,
-            ncu_metrics=ncu_metrics,
+            ncu_metrics=analysis_metrics(ncu_metrics),
             roofline=roofline_result,
             gpu_specs=self.gpu_specs,
             num_bottlenecks=self.num_bottlenecks,

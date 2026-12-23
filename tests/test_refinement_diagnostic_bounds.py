@@ -37,3 +37,31 @@ def test_refinement_archives_raw_dump_and_sends_only_bounded_feedback(tmp_path):
     evidence=json.loads(next(tmp_path.glob('refinement_diagnostics_*.json')).read_text())
     assert evidence['raw']['stdout']==raw and info['stdout']==raw
     assert evidence['prompt']['stdout']==observed['error_info']['stdout']
+
+
+def test_known_invalid_cache_policy_uses_refinement_feedback_without_gpu():
+    from triton_kernel_agent.platform_config import get_platform
+    from utils.diagnostic_feedback import incompatible_triton_cache_policy
+    worker=VerificationWorker.__new__(VerificationWorker)
+    worker._platform_config=get_platform('cuda');worker.logger=Mock()
+    worker._run_test=Mock(side_effect=AssertionError('must not launch GPU test'))
+    source='import triton.language as tl\ndef kernel_function(x):\n return tl.load(x, cache_modifier=".cg", eviction_policy="evict_first")\n'
+    passed,stdout,stderr,violation=worker._single_verification_pass(source)
+    assert not passed and violation is None  # ordinary refinement, not forbidden-code abort
+    assert 'CompilationError' in stderr and 'Omit eviction_policy' in stderr
+    worker._run_test.assert_not_called()
+    assert incompatible_triton_cache_policy(source.replace(', eviction_policy="evict_first"','')) is None
+    assert incompatible_triton_cache_policy(source.replace('import triton.language as tl','import unrelated as tl')) is None
+    assert incompatible_triton_cache_policy(source.replace('def kernel_function(x):','def kernel_function(x, tl):')) is None
+    assert incompatible_triton_cache_policy(source.replace('eviction_policy="evict_first"','eviction_policy=policy')) is None
+
+
+def test_diagnostic_summary_preserves_compiler_cause_for_memory():
+    from utils.diagnostic_feedback import diagnostic_summary
+    from kernel_memory.collector import classify_error
+    cause="ptxas /tmp/kernel.ptx, line 75; error   : Modifier '.evict_first' cannot be combined with modifier '.cg'"
+    raw='Verification failed after 3 attempts:\n'+('traceback boilerplate\n'*500)+cause+'\n'+('generated IR\n'*500)
+    summary=diagnostic_summary(raw)
+    assert len(summary)<=400 and "cannot be combined" in summary
+    assert classify_error(raw)=='compile_error'
+    assert diagnostic_summary('shape mismatch')=='shape mismatch'

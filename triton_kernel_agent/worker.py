@@ -420,13 +420,28 @@ class VerificationWorker:
             for test_file in self.test_files:
                 if not test_file.exists():
                     continue
-                result = subprocess.run(
-                    test_subprocess_command(test_file),
-                    cwd=str(self.workdir),
-                    capture_output=True,
-                    text=True,
-                    timeout=self.test_timeout_s,
-                )
+                from kernelbench_runner.optimization_process import run as controlled_run
+                from kernelbench_runner.optimization_process import control
+                if getattr(self, '_candidate_local_timeouts', False) and control() is None:
+                    from utils.owned_subprocess import run as owned_run
+                    import uuid
+                    result = owned_run(
+                        test_subprocess_command(test_file),
+                        report_path=self.workdir / 'verification_owned' / (uuid.uuid4().hex + '.json'),
+                        cwd=str(self.workdir), capture_output=True, text=True,
+                        timeout=self.test_timeout_s)
+                else:
+                    result = controlled_run(
+                        subprocess.run,
+                        test_subprocess_command(test_file),
+                        kind='optimization_verification', directory=self.workdir / 'controlled_processes',
+                        owned_cleanup=True,
+                        inputs=(self.workdir / 'kernel.py', test_file),
+                        cwd=str(self.workdir),
+                        capture_output=True,
+                        text=True,
+                        timeout=self.test_timeout_s,
+                    )
                 if result.returncode != 0:
                     self.logger.error(
                         "Test %s failed. Exit code: %s, stderr: %s",
@@ -439,7 +454,17 @@ class VerificationWorker:
 
             return True, result.stdout, result.stderr
 
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            from kernelbench_runner.optimization_process import control
+            if control() is not None:
+                raise
+            if getattr(self, '_candidate_local_timeouts', False):
+                from utils.owned_subprocess import verify
+                ownership = getattr(exc, 'owned_process', None)
+                if ownership is None:
+                    raise RuntimeError('Verification timeout without owned cleanup evidence') from exc
+                verify(ownership)
+                self._last_verification_cleanup = ownership
             self.logger.error("Test timed out")
             return (
                 False,
@@ -447,6 +472,9 @@ class VerificationWorker:
                 f"Test execution timed out after {self.test_timeout_s} seconds",
             )
         except Exception as e:
+            from kernelbench_runner.optimization_process import control
+            if control() is not None or getattr(self, '_candidate_local_timeouts', False):
+                raise
             self.logger.error(f"Test execution error: {e}")
             return False, "", str(e)
 
@@ -766,6 +794,15 @@ class VerificationWorker:
             Tuple of (success, stdout, stderr, violation_message)
             - violation_message is set if PyTorch usage detected, None otherwise
         """
+        # Fail before spawning a GPU compiler, but follow the ordinary refinement
+        # path and retain this failed proposal in the optimization history.
+        if getattr(getattr(self, '_platform_config', None), 'name', None) == 'cuda':
+            from utils.diagnostic_feedback import incompatible_triton_cache_policy
+            compile_error = incompatible_triton_cache_policy(kernel_code)
+            if compile_error:
+                self.logger.error(compile_error)
+                return False, "", compile_error, None
+
         violation = self._detect_pytorch_compute(kernel_code)
         if violation:
             message = f"Disallowed PyTorch usage detected: {violation}"
@@ -891,6 +928,8 @@ class VerificationWorker:
 
         # All attempts exhausted
         error_output = stderr if stderr.strip() else stdout
-        error_feedback = f"Verification failed after {max_refine_attempts} refinement attempts:\n{error_output[:2000]}"
+        from utils.diagnostic_feedback import diagnostic_summary
+        cause = diagnostic_summary(error_output)
+        error_feedback = f"Verification failed after {max_refine_attempts} refinement attempts: {cause}\n{error_output[:1600]}"
         self.logger.warning(f"❌ {error_feedback[:200]}...")
         return False, current_kernel, error_feedback

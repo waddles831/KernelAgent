@@ -35,6 +35,7 @@ def test_state_forwarding_uses_required_signature_not_parameter_names():
 
 def test_probe_output_is_released_before_timing(monkeypatch, tmp_path):
     monkeypatch.delenv('KERNELAGENT_FAIR_COMPARISON', raising=False)
+    (tmp_path / 'kernel.py').write_text('def kernel():\n    pass\n')
     args = SimpleNamespace(device='cpu', dtype='float32', quiet=True,
                            kernel=tmp_path/'kernel.py', problem=tmp_path/'problem.py',
                            size=1, warmup=1, repeat=1, baseline=False, json=None)

@@ -28,6 +28,7 @@ PROFILES = {
 PROFILES_V2={phase:dict(settings) for phase,settings in PROFILES.items()}
 for _phase in ('generation','optimization'):PROFILES_V2[_phase]['deadline_s']=600
 PROFILES_V2['refinement']['deadline_s']=360
+PROFILES_V2['memory_selection_facts_v2']['max_tokens']=32768
 
 
 def active_version():
@@ -142,8 +143,10 @@ def _retryable(exc):
             or isinstance(exc, APIStatusError) and (exc.status_code in (408,409,429) or exc.status_code>=500))
 
 
-def _create_completion_per_attempt(sync_client,params,deadline_s):
-    """Two transport attempts, each with a fresh deadline and no SDK nesting.
+def _create_completion_per_attempt(sync_client,params,deadline_s,*,max_attempts=2):
+    """Bounded transport attempts with fresh deadlines and no SDK nesting.
+
+    Default two preserves per-attempt-v1; single-attempt-v1 explicitly passes one.
 
     A completed response (including empty/truncated code) is never retried here.
     The enclosing generation/optimization subprocess still enforces its original
@@ -151,9 +154,10 @@ def _create_completion_per_attempt(sync_client,params,deadline_s):
     """
     from openai import AsyncOpenAI, APITimeoutError
     import httpx
-    summary={'retry_policy':'per-attempt-v1','max_attempts':2,'attempts_started':0,
+    policy='single-attempt-v1' if max_attempts==1 else 'per-attempt-v1'
+    summary={'retry_policy':policy,'max_attempts':max_attempts,'attempts_started':0,
              'attempt_deadline_s':deadline_s,'sdk_max_retries':0,
-             'logical_budget_upper_bound_s':2*deadline_s+RETRY_BACKOFF_S}
+             'logical_budget_upper_bound_s':max_attempts*deadline_s+(max_attempts-1)*RETRY_BACKOFF_S}
     async def run():
         started=time.monotonic();call_id=uuid.uuid4().hex;summary['call_id']=call_id
         target=os.environ.get('KERNELAGENT_LLM_EVENTS')
@@ -165,15 +169,20 @@ def _create_completion_per_attempt(sync_client,params,deadline_s):
                     'elapsed_s':time.monotonic()-started,
                     'attempt_elapsed_s':time.monotonic()-attempt_started,
                     'deadline_s':deadline_s,'transport_revision':'per-attempt-deadline-v1',
-                    'retry_policy':'per-attempt-v1','sdk_max_retries':0,
+                    'retry_policy':policy,'sdk_max_retries':0,
                     'read_timeout_s':deadline_s,'connect_timeout_s':min(15.,deadline_s),
-                    'max_attempts':2,**fields},target=transport_log)
+                    'max_attempts':max_attempts,**fields},target=transport_log)
         async def on_request(request):
             summary['http_requests_started']=summary.get('http_requests_started',0)+1
             diagnostic('http_request_started')
         async def on_response(response):diagnostic('http_response_headers',status_code=response.status_code)
         try:
-            for attempt in (1,2):
+            for attempt in range(1,max_attempts+1):
+                hold = os.environ.get('KERNELAGENT_TRANSPORT_HOLD_FILE')
+                if hold and Path(hold).exists():
+                    summary['status']='campaign_transport_hold'
+                    diagnostic('campaign_transport_hold')
+                    raise RuntimeError('Campaign transport hold: no new HTTP request')
                 attempt_started=time.monotonic();summary['attempts_started']=attempt
                 diagnostic('attempt_started')
                 try:
@@ -191,7 +200,18 @@ def _create_completion_per_attempt(sync_client,params,deadline_s):
                     retryable=_retryable(exc)
                     diagnostic('attempt_failed',error_type=type(exc).__name__,retryable=retryable,
                                status_code=getattr(exc,'status_code',None))
-                    if not retryable or attempt==2:
+                    status_code=getattr(exc,'status_code',None)
+                    if hold and isinstance(status_code,int) and status_code>=500:
+                        path=Path(hold);path.parent.mkdir(parents=True,exist_ok=True)
+                        try:
+                            with path.open('x') as f:
+                                json.dump({'reason':'server_error','status_code':status_code,'call_id':call_id,
+                                           'policy':'first-server-error-hold-v1','usage_unknown':True},f)
+                        except FileExistsError:pass
+                        summary['status']='campaign_transport_hold'
+                        diagnostic('campaign_transport_hold',status_code=status_code)
+                        raise
+                    if not retryable or attempt==max_attempts:
                         summary['status']='retry_exhausted' if retryable else 'nonretryable_error'
                         diagnostic(summary['status'])
                         if isinstance(exc,asyncio.TimeoutError):
@@ -213,8 +233,16 @@ def _create_completion_per_attempt(sync_client,params,deadline_s):
 
 
 def create_completion(sync_client,params,deadline_s):
+    from kernelbench_runner.generation_control import from_environment, OPTIMIZATION_VERSION
+    control = from_environment()
+    if control and control.policy['protocol'] == OPTIMIZATION_VERSION:
+        if os.environ.get('KERNELAGENT_REQUEST_RETRY_POLICY') != 'single-attempt-v1':
+            control.hold('Bounded HTTP requires single-attempt transport')
+            raise RuntimeError('Bounded HTTP requires single-attempt transport')
+        control.authorize_transport(params)
     clear_transport_metadata()
     policy=retry_policy()
+    if policy=='single-attempt-v1':return _create_completion_per_attempt(sync_client,params,deadline_s,max_attempts=1)
     if policy=='per-attempt-v1':return _create_completion_per_attempt(sync_client,params,deadline_s)
     if policy!='shared-deadline-v1':raise ValueError('Unknown request retry policy')
     try:return _create_completion_shared(sync_client,params,deadline_s)

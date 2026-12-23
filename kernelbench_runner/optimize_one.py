@@ -231,6 +231,27 @@ def _build_memory_config(args: argparse.Namespace) -> dict[str, Any] | None:
     return payload
 
 
+def _pairing_payload(args):
+    if args.pair_config is None:
+        return None
+    from .config import RunnerConfig
+    from .optimization_pairing import payload
+    config = RunnerConfig.from_json(args.pair_config)
+    config.validate()
+    for actual, expected in ((args.model, config.model), (args.rounds, config.optimization_rounds),
+        (args.strategy, config.optimization_strategy), (args.top_kernels, config.optimization_top_kernels),
+        (args.bottlenecks, config.optimization_bottlenecks), (args.max_no_improvement, config.optimization_max_no_improvement),
+        (args.gpu_id, config.gpu_id), (args.seed, config.random_seed), (args.gpu_arch, config.gpu_arch)):
+        if actual != expected:
+            raise ValueError('Paired optimization command/config mismatch')
+    import os
+    if (os.environ.get('KERNELAGENT_REQUEST_RETRY_POLICY') != config.llm_retry_policy
+            or os.environ.get('KERNELAGENT_LLM_POLICY') != 'phase-v2'
+            or os.environ.get('KERNELAGENT_FAIR_COMPARISON') != '1'):
+        raise ValueError('Paired optimization environment does not match declared transport/precision')
+    return payload(config, args.task_id)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--problem", required=True, type=Path)
@@ -258,6 +279,7 @@ def main() -> int:
     parser.add_argument("--run-id", default="unknown")
     parser.add_argument("--task-id", type=int, default=-1)
     parser.add_argument("--task-name", default="task")
+    parser.add_argument('--pair-config', type=Path, default=None)
     args = parser.parse_args()
 
     metadata: dict[str, Any] = {
@@ -268,6 +290,7 @@ def main() -> int:
     }
 
     try:
+        pairing_config = _pairing_payload(args)
         initial_kernel = args.kernel.read_text(encoding="utf-8")
         from .fairness import enabled, check_candidate_file, PRECISION_POLICY
         if enabled():
@@ -310,6 +333,7 @@ def main() -> int:
             gpu_name=gpu_name,
             target_platform="cuda",
             memory_config=memory_config,
+            **({'pairing_config': pairing_config} if pairing_config else {}),
         )
         result = manager.run_optimization(
             initial_kernel=initial_kernel,
@@ -335,6 +359,13 @@ def main() -> int:
             "error": str(exc),
             "exception": exc.__class__.__name__,
         }
+        try:
+            from .optimization_process import control
+            bounded = control()
+            if bounded:
+                bounded.hold(str(exc))
+        except Exception as control_error:
+            metadata['control_error'] = str(control_error)
 
     args.metadata_output.parent.mkdir(parents=True, exist_ok=True)
     args.metadata_output.write_text(

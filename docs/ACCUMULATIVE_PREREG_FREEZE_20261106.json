@@ -1,0 +1,13 @@
+{
+  "status": "frozen paper specification, not launch authority",
+  "files": {
+    "ACCUMULATIVE_PREREG_20261106.md": "3f5814bccc9dc2920a0d65459bdf45c879c2f0818fc5076d6a7d2055e50f084b",
+    "ACCUMULATIVE_SPLIT_241109.json": "6ee999f6ef5e5cbe070652a76b9224871a2a4f0802283a789ae168a2a75d4bce",
+    "ACCUMULATIVE_OPPORTUNITY_MAP_241109.json": "02dc4d4ef3d3f9faa8a9a0b1aa81fdcfcb0550bb0998ea46216bd071bf993d21",
+    "ACCUMULATIVE_POWER_PLAN_241109.json": "f1dc194f09b575a3b04fbdab834e325540a52d7aa99860f826e87a96b6309775"
+  },
+  "runtime_implemented": false,
+  "prereg_reviewed": false,
+  "medium_terminal_required": true,
+  "gpu_admission_required": true
+}

@@ -2,6 +2,7 @@
 
 No learned mechanism or verified benefit is invented from a source diff.
 """
+import ast
 import hashlib
 import json
 import math
@@ -29,9 +30,38 @@ def conditions(features,state,source):
             'triton_primitives':facts.get('triton_primitives',[]),'tile_variables':sorted(facts.get('static_constants',{})),'tile_values':facts.get('static_constants',{})}
 
 
-def make_experience(record,parent_source):
+def transformation_kind(parent_source, candidate_source):
+    """Call a change configuration-only only when the remaining AST is equal.
+
+    Changed constants alone are not evidence that indexing/loops stayed fixed.
+    Missing full candidate source therefore keeps the conservative rewrite label.
+    """
+    from kernel_memory.semantics import normalized_source
+    if not candidate_source:
+        return 'source_rewrite'
+    before, after = normalized_source(parent_source), normalized_source(candidate_source)
+    if before is None or after is None or before == after:
+        return 'source_rewrite'
+
+    class MaskConfiguration(ast.NodeTransformer):
+        def visit_Assign(self, node):
+            if (len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id.startswith(('BLOCK', 'GROUP'))
+                    and isinstance(node.value, ast.Constant)
+                    and type(node.value.value) in (int, float)):
+                node.value = ast.Constant(value='__TILE_VALUE__')
+            return self.generic_visit(node)
+
+    masked = [ast.dump(MaskConfiguration().visit(ast.parse(text)), include_attributes=False)
+              for text in (before, after)]
+    return 'tile_configuration' if masked[0] == masked[1] else 'source_rewrite'
+
+
+def make_experience(record,parent_source,candidate_source=None):
     change=record.get('actual_change') or {};facts=change.get('observed_facts',{})
-    kind='tile_configuration' if 'static_constants' in facts else 'autotune_search_space' if 'autotune_choices' in facts else 'source_rewrite'
+    if candidate_source is not None and hashlib.sha256(candidate_source.encode()).hexdigest()!=record.get('candidate_sha256'):
+        raise ValueError('Experience candidate source binding mismatch')
+    kind=transformation_kind(parent_source,candidate_source)
     cond=conditions(record.get('task_features',{}),record.get('before_state'),parent_source)
     cond['compatibility']=record.get('compatibility')
     ratio=(record.get('measurement') or {}).get('local_speedup')
@@ -154,6 +184,45 @@ def applicability(source,target):
             'transfer_verified':exact and target.get('source_sha256')==source.get('parent_sha256') and source.get('parent_sha256') is not None and source.get('reliable_gain_established') is True}
 
 
+def conditional_lesson(experience, repeats, *, parent_source, candidate_source,
+                       applicable_when, reject_when, interpretation):
+    """Deliver an exact-pair-qualified lesson, rather than a final solution.
+
+    The whole rewrite is the treatment: neither its individual edits nor its
+    transfer benefit are established by source timing. Historical provenance is
+    preserved; this does not import the case into a new online memory store.
+    """
+    for key, source in [('parent_sha256', parent_source), ('candidate_sha256', candidate_source)]:
+        if hashlib.sha256(source.encode()).hexdigest() != experience.get(key):
+            raise ValueError('Conditional lesson source binding mismatch: ' + key)
+    if not applicable_when or not reject_when or not interpretation:
+        raise ValueError('Conditional lesson requires applicability and rejection boundaries')
+    validation = promotion(experience, repeats)
+    if not validation['reliable_gain_established']:
+        raise ValueError('Unqualified source lesson: ' + ','.join(validation['reasons']))
+    return {'version': 'conditional-lesson-v1', 'experience_id': experience['experience_id'],
+            'origin_task_id': experience['task_id'], 'origin_namespace_id': experience.get('memory_namespace_id'),
+            'conditions': experience['conditions'], 'source_validation': validation,
+            'applicable_when': applicable_when, 'reject_when': reject_when,
+            'interpretation': interpretation, 'parent_source': parent_source,
+            'candidate_source': candidate_source,
+            'scope': 'Qualified source rewrite bundle only; target headroom and transfer remain unverified.'}
+
+
+def render_conditional_lesson(lesson):
+    """Advisory context only; never inject an executable candidate slot."""
+    if lesson.get('version') != 'conditional-lesson-v1':
+        raise ValueError('Unknown conditional lesson')
+    return ('CROSS-TASK CONDITIONAL OPTIMIZATION LESSON (historical read-only evidence).\n'
+            'Check every applicability condition against the current kernel. Reject if a rejection boundary '
+            'holds or a required condition is unknown. A successful source rewrite does not guarantee '
+            'target headroom. Preserve the incumbent unless local verification and timing support replacement. '
+            'Do not copy historical reports as your own.\n' + json.dumps(lesson, sort_keys=True) + '\n'
+            'Before the Python fence, return a fenced JSON object '
+            '{"lesson_decision":{"decision":"adapt|reject","conditions_checked":[],"unknowns":[], '
+            '"planned_change":"","reason":""}}. This report is not implementation evidence.\n')
+
+
 def diversify(items,max_items):
     """One case per source-task/transform first; at most one negative context."""
     selected=[];used=set();negative=False
@@ -222,6 +291,19 @@ def render(items,budget):
                f"transformation_kind={change.get('kind')}; actual_change={str(change['observed'].get('summary',change['observed']) if isinstance(change.get('observed'),dict) else change.get('observed'))[:260]}\n"
                f"preconditions_partial={str(change.get('preconditions'))[:220]}\n"
                f"observed={str(item.get('observed'))[:150]}; evidence_ids={item.get('evidence_ids')}\n")
+        if item.get('candidate_pool_role'):
+            block += 'candidate_pool_role=' + item['candidate_pool_role'] + '; source provenance only, not target superiority.\n'
+        code = item.get('code_evidence') or {}
+        if code.get('loop_structure'):
+            from kernel_memory.code_structure import format_loops
+            addition = format_loops(code['loop_structure'], code.get('sha256'))
+            if len(block) + len(addition) <= share:
+                block += addition
+        if code.get('compiler_resources'):
+            from triton_kernel_agent.opt_worker_component.benchmarking.compiler_resources import format_resources
+            addition = format_resources(code['compiler_resources'], None, expected_sha256=code.get('sha256')) + '\n'
+            if len(block) + len(addition) <= share:
+                block += addition
         proposal = item.get('semantic_adaptation_proposal')
         if proposal:
             addition = ('LLM APPLICABILITY PROPOSAL (unverified; recheck against target): '
@@ -234,6 +316,9 @@ def render(items,budget):
             for key in ('preconditions', 'failure_boundaries', 'unknowns'):
                 compact[key] = content[key]
             compact['evidence_ids'] = content['evidence_ids']
+            if 'later_target_observations' in hypothesis:
+                compact['later_target_observations'] = hypothesis['later_target_observations']
+                compact['omitted_target_observations'] = hypothesis['omitted_target_observations']
             compact['scope'] = 'Unverified hypothesis; supporting observations, alternatives and proposed tests retained in call artifact. Check all target prerequisites independently; reject unknown applicability.'
             addition = (f"[hypothesis_id={hypothesis['hypothesis_id']}] UNVERIFIED LLM HYPOTHESIS; quotations are not causal proof:\n"
                         + json.dumps(compact, ensure_ascii=False, sort_keys=True) + '\n')

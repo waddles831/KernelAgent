@@ -64,6 +64,16 @@ def test_semantic_pool_cannot_cross_task_or_namespace_boundary(change):
         packet_for([candidate], {'task_id': 2}, namespace_id='own', task_id=2)
 
 
+def test_snapshot_membership_admits_higher_id_and_rejects_uncommitted_lower_id():
+    candidate = {'source_id': 'case56', 'memory_namespace_id': 'own', 'source_task_ids': [56]}
+    kwargs = dict(namespace_id='own', task_id=7, prior_task_ids=frozenset({56}))
+    saved = packet_for([candidate], {'task_id': 7}, **kwargs)
+    assert saved['prior_task_ids'] == [56]
+    for source in (1, 7, 82):
+        with pytest.raises(ValueError, match='semantic candidate'):
+            packet_for([dict(candidate, source_task_ids=[source])], {'task_id': 7}, **kwargs)
+
+
 def test_reject_all_is_a_valid_outcome(tmp_path):
     chosen, result = select(packet(), lambda _: (json.dumps(response('reject')), {}), tmp_path / 'query')
     assert chosen == [] and result['status'] == 'decisions_proposed'
