@@ -412,6 +412,10 @@ class OptimizationManager:
         problem_file: Path | str,
         test_code: str | list[str],
         max_rounds: int | None = None,
+        *,
+        initial_verification_reused: bool = False,
+        prepare_initial_state: bool = False,
+        prepared_initial_state: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Run optimization with the configured strategy.
@@ -422,6 +426,7 @@ class OptimizationManager:
             test_code: Test code for correctness verification. Can be a single
                 string or a list.
             max_rounds: Override max_rounds (optional)
+            initial_verification_reused: Exact input verification has been checked by the caller.
             **kwargs: Additional kwargs (reserved for future use)
 
         Returns:
@@ -455,7 +460,11 @@ class OptimizationManager:
         self.strategy.initialize(initial_entry)
 
         # Verify initial kernel correctness before investing in benchmarks/optimization
-        verified = self._verify_initial_kernel(initial_kernel, problem_file, test_code)
+        verified = (prepared_initial_state is not None or initial_verification_reused
+                    or self._verify_initial_kernel(
+                        initial_kernel, problem_file, test_code, progress_grace=prepare_initial_state))
+        if initial_verification_reused:
+            self.logger.info("Initial kernel passed same-task generation verification")
         ready()
         if not verified:
             memory_info = self._write_memory_evidence()
@@ -473,19 +482,18 @@ class OptimizationManager:
                 },
             }
 
-        # Benchmark PyTorch baseline once (before spawning workers)
-        pytorch_baseline = self._benchmark_pytorch_baseline(problem_file)
-        ready()
-
-        # Benchmark torch.compile baseline
-        pytorch_compile_time = self._benchmark_pytorch_compile(problem_file)
-        ready()
-
-        # Benchmark the initial kernel
-        initial_kernel_time = self._benchmark_initial_kernel(
-            initial_kernel, problem_file
-        )
-        ready()
+        if prepared_initial_state is None:
+            pytorch_baseline = self._benchmark_pytorch_baseline(problem_file)
+            ready()
+            pytorch_compile_time = self._benchmark_pytorch_compile(problem_file)
+            ready()
+            initial_kernel_time = self._benchmark_initial_kernel(initial_kernel, problem_file)
+            ready()
+        else:
+            pytorch_baseline = float(prepared_initial_state["pytorch_baseline_ms"])
+            pytorch_compile_time = float(prepared_initial_state["pytorch_compile_ms"])
+            initial_kernel_time = float(prepared_initial_state["initial_kernel_ms"])
+            self._baseline_profile_cache["initial"] = prepared_initial_state["profile"]
 
         # The verified initial program is a legitimate search incumbent. In fair
         # experiments its actual measured latency must reach the strategy before
@@ -500,6 +508,22 @@ class OptimizationManager:
             initial_entry.metrics.time_ms = initial_kernel_time
             self.database.add_program(initial_entry)
             self.database.save()
+
+        if prepare_initial_state:
+            self._populate_baseline_cache([{"parent": initial_entry}], problem_file, 1)
+            profile = self._baseline_profile_cache.get("initial")
+            if not profile or not profile.get("ncu_metrics"):
+                raise RuntimeError("The common optimizer start requires a recorded NCU diagnosis")
+            return {
+                "success": True,
+                "prepared_initial_state": {
+                    "initial_kernel_ms": initial_kernel_time,
+                    "pytorch_baseline_ms": pytorch_baseline,
+                    "pytorch_compile_ms": pytorch_compile_time,
+                    "profile": {key: profile[key] for key in (
+                        "efficiency_pct", "compute_sol_pct", "memory_sol_pct", "bottleneck", "ncu_metrics")},
+                },
+            }
 
         # Round loop
         round_num = 0
@@ -651,8 +675,12 @@ class OptimizationManager:
         initial_kernel: str,
         problem_file: Path,
         test_code: list[str],
+        *,
+        progress_grace: bool = False,
     ) -> bool:
         """Verify the initial kernel passes correctness before optimization."""
+        if progress_grace:
+            return self.verifier.verify(initial_kernel, problem_file, test_code, progress_grace=True)
         return self.verifier.verify(initial_kernel, problem_file, test_code)
 
     def _benchmark_initial_kernel(

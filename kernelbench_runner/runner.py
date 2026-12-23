@@ -16,7 +16,7 @@ import time
 from typing import Any
 
 from .adapter import wrap_kernel_as_modelnew
-from .config import REPO_ROOT, RunnerConfig
+from .config import COMMON_START_OPTIMIZER_ADOPTION, PROTECTED_OPTIMIZER_ADOPTION, REPO_ROOT, RunnerConfig
 from .schema import TaskResult
 
 
@@ -263,6 +263,54 @@ def _run_child(
         return code, False
 
 
+def _run_final_evaluation(command, *, config, env, output, log_path, task_id, admission_wait):
+    """Retry only the same evaluator after confirmed competing GPU occupancy."""
+    from .campaign_budget import check_task_boundary, gpu_contention_after_oom
+
+    eligible = (admission_wait is not None and config.campaign_stop_file
+                and not config.generation_control_path)
+    def execute():
+        return _run_child(command, cwd=REPO_ROOT, env=env,
+                          log_path=log_path, timeout_s=config.evaluation_timeout_s)
+    if not eligible:
+        return execute()
+
+    run_dir = config.resolved_output_root() / config.experiment_name
+    inputs = [Path(command[command.index(flag) + 1]) for flag in ('--problem', '--modelnew')]
+    fingerprints = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
+    check_task_boundary(config.campaign_stop_file, run_dir, task_id,
+                        gpu_id=config.gpu_id, admission_wait=admission_wait)
+    attempt = 0
+    while True:
+        code, timed_out = execute()
+        evaluation = _read_json(output)
+        if timed_out or not evaluation.get('oom'):
+            return code, timed_out
+        trials = (evaluation.get('metadata') or {}).get('correctness_trials') or {}
+        errors = [evaluation.get('error'), evaluation.get('fatal_error')]
+        errors.extend(trial.get('error') for trial in trials.get('results', []))
+        contention = gpu_contention_after_oom(
+            config.gpu_id, '\n'.join(str(error) for error in errors if error))
+        if contention is None:
+            return code, timed_out
+        attempt += 1
+        archived = log_path.parent / f'{log_path.stem}_external_oom_{attempt:02d}'
+        archived.mkdir()
+        output.rename(archived / output.name)
+        log_path.rename(archived / log_path.name)
+        from .resume_prefix import _atomic_json
+        _atomic_json(archived / 'retry.json', {
+            'task_id': task_id, 'attempt': attempt, 'bound_inputs': fingerprints,
+            'failed_evaluation_sha256': hashlib.sha256((archived / output.name).read_bytes()).hexdigest(),
+            **contention,
+        })
+        check_task_boundary(config.campaign_stop_file, run_dir, task_id,
+                            gpu_id=config.gpu_id, admission_wait=admission_wait)
+        if any(hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected
+               for path, expected in fingerprints.items()):
+            raise RuntimeError('Final evaluation inputs changed while waiting to retry GPU OOM')
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -461,6 +509,7 @@ def _ingest_task_memory(
     compatibility: dict[str, Any],
     write_store,
     generation_retrievals_path: Path | None = None,
+    rule_verification: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Normalize and persist this task's memory evidence.
 
@@ -477,11 +526,10 @@ def _ingest_task_memory(
         if optimization_metadata
         else None
     )
-    retrieval_records: list[dict[str, Any]] = []
-    if evidence_dir:
-        retrieval_records = collector.read_jsonl(
-            Path(evidence_dir) / "optimization_retrievals.jsonl"
-        )
+    protected = result_dict.get("metadata", {}).get("protected_continuation") or {}
+    evidence_dirs = [Path(path) for path in (evidence_dir, protected.get("evidence_dir")) if path]
+    retrieval_records = [row for directory in evidence_dirs
+                         for row in collector.read_jsonl(directory / "optimization_retrievals.jsonl")]
     generation_retrieval_count = 0
     if generation_retrievals_path is not None and Path(
         generation_retrievals_path
@@ -500,10 +548,9 @@ def _ingest_task_memory(
     memory_version_used = memory_versions[0] if memory_versions else None
 
     attempt_records: list[dict[str, Any]] = []
-    if evidence_dir:
-        raw_evidence = collector.read_jsonl(
-            Path(evidence_dir) / "optimization_attempts.jsonl"
-        )
+    raw_evidence = [row for directory in evidence_dirs
+                    for row in collector.read_jsonl(directory / "optimization_attempts.jsonl")]
+    if raw_evidence:
         attempt_records.extend(
             collector.attempt_records_from_optimization_evidence(
                 raw_evidence,
@@ -545,7 +592,7 @@ def _ingest_task_memory(
     if memory_config.protocol in ("quality-v2", "quality-v3", "quality-v4", "quality-v5"):
         from kernel_memory.quality import enrich_records
         task_record, attempt_records = enrich_records(task_record, attempt_records, result_dict,
-            raw_evidence if evidence_dir else [])
+            raw_evidence)
     write_store.append_task_results([task_record])
     if attempt_records:
         write_store.append_attempts(attempt_records)
@@ -573,6 +620,8 @@ def _ingest_task_memory(
                              'status': distilled['status'],
                              'input_sha256': distilled['input_sha256'],
                              'hypotheses': len(distilled['hypotheses'])}
+    if rule_verification is not None:
+        write_store.append_verifications([rule_verification])
 
     return {
         "mode": memory_config.normalized_mode(),
@@ -634,6 +683,7 @@ def run_experiment(config: RunnerConfig, *, select_all: bool = False) -> Path:
     # One owner at a time, including a second invocation attempting to resume.
     import fcntl
     config.validate()
+    config.validate_generation_isolation()
     root = config.resolved_output_root()
     root.mkdir(parents=True, exist_ok=True)
     with (root / ('.' + config.experiment_name + '.runner.lock')).open('a') as lock:
@@ -641,15 +691,31 @@ def run_experiment(config: RunnerConfig, *, select_all: bool = False) -> Path:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError('This trajectory already has a live runner') from exc
-        return _run_experiment_locked(config, select_all=select_all)
+        from .campaign_budget import WAIT_FOR_ASSIGNED_GPU_ENV, gpu_ownership_monitor
+        with gpu_ownership_monitor(
+            config, wait_for_admission=os.environ.get(WAIT_FOR_ASSIGNED_GPU_ENV) == '1',
+        ) as admission_wait:
+            return _run_experiment_locked(config, select_all=select_all, admission_wait=admission_wait)
 
 
 def _run_experiment_locked(
     config: RunnerConfig,
     *,
     select_all: bool = False,
+    admission_wait=None,
 ) -> Path:
     config.validate()
+    config.validate_generation_isolation()
+    common_start = config.memory_verified_adoption_protocol == COMMON_START_OPTIMIZER_ADOPTION
+    protect_optimizer = common_start or config.memory_verified_adoption_protocol == PROTECTED_OPTIMIZER_ADOPTION
+    reuse_entries = {}
+    if config.common_start_reuse_path:
+        from .verified_memory import load_common_start_reuse, validate_common_start_reuse
+        reuse_entries = load_common_start_reuse(config)
+    frozen_baseline = None
+    if config.memory_verified_baseline:
+        from .verified_memory import load_frozen_baseline
+        frozen_baseline = load_frozen_baseline(config)
     kernelbench_root = config.resolved_kernelbench_root()
     task_map = _l1_task_map(kernelbench_root)
     task_paths = select_tasks(task_map, config, select_all)
@@ -744,15 +810,36 @@ def _run_experiment_locked(
             [int(path.name.split('_', 1)[0]) for path in task_paths],
             required_protocols=prefix_identity(config) if config.evaluation_protocol=='semantic-v3' else None))
     pending_memory = []
+    if restored is not None and restored.get('pending_source_task_ids'):
+        pending_ids = set(restored['pending_source_task_ids'])
+        problems = {int(path.name.split('_', 1)[0]): path for path in task_paths}
+        for record in map(json.loads, results_path.read_text().splitlines()):
+            task_id = record['task_id']
+            if task_id not in pending_ids:
+                continue
+            metadata = record['metadata']
+            metadata.pop('memory')
+            retrievals = record['artifacts'].get('generation_memory_retrievals')
+            pending_memory.append(dict(
+                memory_config=memory_config, run_id=run_id, task_id=task_id,
+                task_name=record['task_name'], task_path=problems[task_id], result_dict=record,
+                agent_metadata=metadata['kernelagent'], optimization_metadata=metadata['optimization'],
+                compatibility=_compat_from_evaluation(metadata['benchmark'], config,
+                                                       build_compatibility=memory_build_compatibility),
+                write_store=write_store, generation_retrievals_path=Path(retrievals) if retrievals else None,
+            ))
     blocked_snapshots = ({binding['memory_version']: binding for binding in restored['snapshots']}
                          if restored is not None else {})
     continuation_started = False
+    replay_path = run_dir / 'interrupted_optimizer.json'
+    interrupted_optimizer = _read_json(replay_path) if restored is not None else {}
     for task_path in task_paths:
         task_id = int(task_path.name.split("_", 1)[0])
         if task_id in inherited_ids:
             continue
         from .campaign_budget import check_task_boundary
-        check_task_boundary(config.campaign_stop_file, run_dir, task_id)
+        check_task_boundary(config.campaign_stop_file, run_dir, task_id,
+                            gpu_id=config.gpu_id, admission_wait=admission_wait)
         if restored is not None and not continuation_started:
             _atomic_json(run_dir / 'checkpoint_state.json', {
                 'status': 'running', 'continued_after_task_id': restored['completed_task_ids'][-1]})
@@ -764,12 +851,20 @@ def _run_experiment_locked(
                     'cumulative_observed_tokens': restored['cumulative_cost']['observed_usage'].get('total_tokens', 0)}) + '\n')
             continuation_started = True
         task_name = task_path.name
+        archived = reuse_entries.get(f'{config.random_seed}:{task_id}')
+        archived_paths = validate_common_start_reuse(config, task_path, task_id, archived) if archived else {}
+        if config.memory_verified_rules:
+            stage = 'H1' if task_id in config.memory_held_out_ids else 'F1'
+            if frozen_baseline is not None:
+                stage = 'H2' if task_id in config.memory_held_out_ids else 'F2'
+            print(f'[{stage}] task {task_id}: starting ordinary exploration', flush=True)
         task_key = f"{task_id:03d}_{task_path.stem}"
         task_artifacts = run_dir / "kernels" / task_key
         task_logs = run_dir / "logs" / task_key
         task_artifacts.mkdir()
         task_logs.mkdir()
         kernel_path = task_artifacts / "kernel_function.py"
+        initial_kernel_path = kernel_path
         agent_metadata_path = task_artifacts / "kernelagent_result.json"
         modelnew_path = task_artifacts / "ModelNew.py"
         evaluation_path = task_artifacts / "kernelagent_benchmark_result.json"
@@ -780,6 +875,8 @@ def _run_experiment_locked(
         if memory_config is not None:
             child_memory_path = task_artifacts / "memory_config.json"
             child_payload = _child_memory_payload(memory_config)
+            if config.memory_verified_rules:
+                child_payload['mode'] = 'collect'
             if config.memory_folds:
                 binding = _blocked_snapshot(write_store, run_dir, blocked_snapshots)
                 if task_id in binding['task_ids'] or set(binding['task_ids']) & set(config.memory_held_out_ids):
@@ -816,9 +913,6 @@ def _run_experiment_locked(
                 + "\n",
                 encoding="utf-8",
             )
-            generation_retrievals_path = (
-                task_artifacts / "generation_memory_retrievals.jsonl"
-            )
 
         generation_timed_out = False
         optimization_timed_out = False
@@ -827,16 +921,26 @@ def _run_experiment_locked(
         agent_metadata: dict[str, Any] = {}
         optimization_metadata: dict[str, Any] = {}
         evaluation: dict[str, Any] | None = None
+        control_evaluation: dict[str, Any] = {}
+        verified_comparison = None
+        protected_continuation = None
 
         reused_start_kernel: str | None = _resolve_starting_kernel(
             config, task_id, task_path
         )
-        if reused_start_kernel is not None:
+        if archived_paths:
+            from dataclasses import asdict
+            shutil.copyfile(archived_paths['initial_kernel'], kernel_path)
+            shutil.copyfile(archived_paths['generation_metadata'], agent_metadata_path)
+            agent_metadata = _read_json(agent_metadata_path)
+            generation_code = 0
+            (task_artifacts / 'timed_generation_config.json').write_text(json.dumps(asdict(config), indent=2) + '\n')
+            (task_logs / 'kernelagent.log').write_text(
+                f"Reused timed generation from {archived['source_run']} for seed {config.random_seed}\n")
+        elif reused_start_kernel is not None:
             # Paired experiment: reuse a fixed starting kernel so optimization
             # arms share identical starting points (isolating the memory factor
             # from generation variance).
-            import shutil
-
             shutil.copyfile(reused_start_kernel, kernel_path)
             generation_code, generation_timed_out = 0, False
             agent_metadata = {
@@ -897,21 +1001,7 @@ def _run_experiment_locked(
                 from dataclasses import asdict
                 timed_config.write_text(json.dumps(asdict(config), indent=2) + '\n')
                 generation_command.extend(['--timed-generation-config', str(timed_config)])
-            if (
-                memory_config is not None
-                and memory_config.retrieval_enabled()
-                and child_memory_path is not None
-            ):
-                generation_command.extend(
-                    [
-                        "--memory-config",
-                        str(child_memory_path),
-                        "--memory-retrievals-output",
-                        str(generation_retrievals_path),
-                    ]
-                )
-            if (config.generation_selection_protocol != 'legacy'
-                    or memory_config is not None and memory_config.retrieval_enabled()):
+            if config.generation_selection_protocol != 'legacy':
                 generation_command.extend(
                     [
                         "--run-id",
@@ -985,11 +1075,23 @@ def _run_experiment_locked(
                 optimization_command.extend(["--gpu-arch", architecture])
             if config.optimization_pair_protocol != 'off':
                 optimization_command.extend(['--pair-config', str(task_artifacts / 'timed_generation_config.json')])
+            if admission_wait is not None and agent_metadata.get('route') == 'kernelagent_timed_all':
+                generation_proof = archived_paths.get('timed_generation_result',
+                    task_artifacts / 'timed_generation' / 'result.json')
+                optimization_command.extend(['--verified-initial-generation', str(generation_proof)])
             if memory_config is not None and child_memory_path is not None:
+                optimizer_memory_path = child_memory_path
+                if protect_optimizer:
+                    optimizer_memory_path = task_artifacts / "ordinary_memory_config.json"
+                    optimizer_memory_path.write_text(json.dumps(dict(
+                        child_payload, mode='collect', semantic_selection_protocol='off',
+                        semantic_pool_protocol='score-prefix-v1', proposal_evidence_protocol='off',
+                        source_context_protocol='off', hypothesis_control='linked',
+                    ), indent=2) + '\n')
                 optimization_command.extend(
                     [
                         "--memory-config",
-                        str(child_memory_path),
+                        str(optimizer_memory_path),
                     ]
                 )
             if memory_config is not None or config.optimization_pair_protocol != 'off':
@@ -1003,18 +1105,76 @@ def _run_experiment_locked(
                         task_name,
                     ]
                 )
-            _, optimization_timed_out = _run_child(
-                optimization_command,
-                cwd=REPO_ROOT,
-                env=env,
-                log_path=task_logs / "optimization.log",
-                timeout_s=config.optimization_timeout_s,
-            )
-            optimization_metadata = _read_json(optimization_result_path)
+            optimization_log = task_logs / "optimization.log"
+
+            def run_ordinary_optimization():
+                _, timed_out = _run_child(
+                    optimization_command, cwd=REPO_ROOT, env=env,
+                    log_path=optimization_log, timeout_s=config.optimization_timeout_s,
+                )
+                return _read_json(optimization_result_path), timed_out
+
+            if archived_paths:
+                shutil.copyfile(archived_paths['ordinary_kernel'], optimized_kernel_path)
+                shutil.copyfile(archived_paths['ordinary_optimization_result'], optimization_result_path)
+                optimization_metadata = _read_json(optimization_result_path)
+                optimization_log.write_text(f"Reused ordinary optimizer from {archived['source_run']}\n")
+            else:
+                optimization_metadata, optimization_timed_out = run_ordinary_optimization()
+            verification = optimization_metadata.get('verification_failure') or {}
+            if (admission_wait is not None and not config.generation_control_path
+                    and not optimization_timed_out and verification.get('kind') == 'timeout'
+                    and optimization_metadata.get('total_rounds') == 0
+                    and not optimized_kernel_path.exists()
+                    and optimization_metadata.get('initial_kernel_sha256')
+                    == hashlib.sha256(kernel_path.read_bytes()).hexdigest()):
+                # Initial verification happens before benchmarking or model calls.
+                archive = task_artifacts / 'optimizer_initial_verification_timeout'
+                archive.mkdir()
+                for artifact in (optimization_result_path, optimization_log, task_logs / 'optimization'):
+                    if artifact.exists():
+                        artifact.rename(archive / artifact.name)
+                check_task_boundary(config.campaign_stop_file, run_dir, task_id,
+                                    gpu_id=config.gpu_id, admission_wait=admission_wait)
+                optimization_metadata, optimization_timed_out = run_ordinary_optimization()
             from .optimization_process import check_outcome
             check_outcome(config, optimization_metadata, timed_out=optimization_timed_out)
             if optimized_kernel_path.is_file():
                 kernel_path = optimized_kernel_path
+            if config.memory_verified_rules and task_id in config.memory_held_out_ids:
+                stage_status = optimization_stage_status(True, agent_success, optimization_metadata, optimization_timed_out)
+                if not stage_status['valid_for_effect_comparison'] or not optimized_kernel_path.is_file():
+                    raise RuntimeError(f'Ordinary optimization did not complete on held-out task {task_id}')
+                from .verified_memory import compare
+                print(f'[{stage}] task {task_id}: starting paired rule comparison', flush=True)
+                kernel_path, verified_comparison = compare(
+                    _run_child, config, env, task_path, task_id, runtime, initial_kernel_path,
+                    optimized_kernel_path, binding, optimization_command, task_artifacts,
+                    optimization_metadata=optimization_metadata,
+                    frozen_baseline=frozen_baseline,
+                )
+            if protect_optimizer and (common_start or task_id not in config.memory_folds[0]):
+                stage_status = optimization_stage_status(True, agent_success, optimization_metadata, optimization_timed_out)
+                if not stage_status['valid_for_effect_comparison'] or not optimized_kernel_path.is_file():
+                    raise RuntimeError(f'Ordinary optimization did not complete before protected continuation on task {task_id}')
+                from .verified_memory import compare_common_start, compare_optimizer_continuation
+                compare_continuation = compare_common_start if common_start else compare_optimizer_continuation
+                branch_memory = child_memory_path
+                if common_start and not binding["task_ids"]:
+                    branch_memory = (optimizer_memory_path if child_memory_path is not None
+                                     and (config.common_start_extra_rounds > 1
+                                          or config.common_start_trial_protocol) else None)
+                archive_options = ({
+                    'archived_start': archived_paths['common_start'],
+                    'archived_control': archived.get('compatible_control'),
+                } if archived_paths else {})
+                if (common_start and interrupted_optimizer.get('task_id') == task_id):
+                    archive_options['replay'] = interrupted_optimizer
+                kernel_path, protected_continuation = compare_continuation(
+                    _run_child, config, env, task_path, task_id, optimized_kernel_path,
+                    binding if child_memory_path is not None else None, branch_memory,
+                    optimization_command, task_artifacts, **archive_options,
+                )
 
         if agent_success:
             try:
@@ -1059,12 +1219,10 @@ def _run_experiment_locked(
                 evaluation_command.extend(["--gpu-arch", architecture])
             from .generation_control import action as controlled_action
             with controlled_action('final_evaluation', evaluation_path, config=config):
-                evaluation_code, evaluation_timed_out = _run_child(
-                    evaluation_command,
-                    cwd=REPO_ROOT,
-                    env=env,
-                    log_path=task_logs / "kernelagent_benchmark.log",
-                    timeout_s=config.evaluation_timeout_s,
+                evaluation_code, evaluation_timed_out = _run_final_evaluation(
+                    evaluation_command, config=config, env=env, output=evaluation_path,
+                    log_path=task_logs / "kernelagent_benchmark.log", task_id=task_id,
+                    admission_wait=admission_wait,
                 )
                 if config.generation_control_path and (evaluation_code != 0 or evaluation_timed_out):
                     raise RuntimeError('Controlled final evaluation process failed/timed out')
@@ -1087,6 +1245,84 @@ def _run_experiment_locked(
                 evaluation = {
                     "error": f"KernelAgent benchmark exited with status {evaluation_code}"
                 }
+            adopted_rule = verified_comparison and verified_comparison['memory_adopted']
+            adopted_continuation = protected_continuation and protected_continuation['adopted']
+            if ((adopted_rule or adopted_continuation)
+                    and evaluation.get('evaluation_complete') is True
+                    and evaluation.get('correct') is False
+                    and not evaluation.get('oom')):
+                folder = task_artifacts / ('verified_rule_comparison' if adopted_rule else 'protected_continuation')
+                modelnew_path.replace(folder / 'rejected_final_model.py')
+                evaluation_path.replace(folder / 'rejected_final_evaluation.json')
+                kernel_path = optimized_kernel_path
+                modelnew_path.write_text(wrap_kernel_as_modelnew(
+                    reference_source, kernel_path.read_text(), invocation_protocol=config.invocation_protocol))
+                evaluation_code, evaluation_timed_out = _run_final_evaluation(
+                    evaluation_command, config=config, env=env, output=evaluation_path,
+                    log_path=task_logs / 'kernelagent_benchmark_fallback.log', task_id=task_id,
+                    admission_wait=admission_wait,
+                )
+                evaluation = _read_json(evaluation_path)
+                from .resume_prefix import _atomic_json
+                if adopted_rule:
+                    verified_comparison.update(memory_adopted=False, final_evaluation_fallback=True)
+                    ratios = verified_comparison['retained_ratios']
+                    ratios['memory'] = 1.0
+                    if verified_comparison.get('identical_start') or verified_comparison.get('identical_candidate'):
+                        ratios['control'] = 1.0
+                    verified_comparison['memory_reduction_vs_control'] = 1 - 1.0 / ratios['control']
+                    _atomic_json(folder / 'decision.json', verified_comparison)
+                else:
+                    protected_continuation.update(adopted=False, retained_ratio=1.0, final_evaluation_fallback=True)
+                    _atomic_json(folder / 'decision.json', protected_continuation)
+
+            if (common_start and protected_continuation is not None
+                    and not protected_continuation['common_start_control'].get('archived_control_reused')):
+                from .completion import completed_evaluation
+                from .resume_prefix import _atomic_json
+                folder = task_artifacts / 'protected_continuation'
+                control = protected_continuation['common_start_control']
+                control_kernel = folder / 'memory_off' / 'candidate.py'
+                control_choices = [control_kernel, optimized_kernel_path] if control['adopted'] else [optimized_kernel_path]
+                for index, endpoint in enumerate(control_choices):
+                    if endpoint.read_bytes() == kernel_path.read_bytes():
+                        control_evaluation = evaluation
+                        control_timeout = evaluation_timed_out
+                        control_output = evaluation_path
+                        control_model = modelnew_path
+                    else:
+                        control_model = folder / f'control_model_{index}.py'
+                        control_output = folder / f'control_evaluation_{index}.json'
+                        control_model.write_text(wrap_kernel_as_modelnew(
+                            reference_source, endpoint.read_text(), invocation_protocol=config.invocation_protocol))
+                        command = list(evaluation_command)
+                        command[command.index('--modelnew') + 1] = str(control_model)
+                        command[command.index('--output') + 1] = str(control_output)
+                        _, control_timeout = _run_final_evaluation(
+                            command, config=config, env=env, output=control_output,
+                            log_path=task_logs / f'control_evaluation_{index}.log', task_id=task_id,
+                            admission_wait=admission_wait,
+                        )
+                        control_evaluation = _read_json(control_output)
+                        if control_timeout and completed_evaluation(control_evaluation, config, task_path, control_model):
+                            control_timeout = False
+                    if index:
+                        control.update(adopted=False, retained_ratio=1.0, final_evaluation_fallback=True)
+                    if (control_evaluation.get('evaluation_complete') is not True
+                            or control_evaluation.get('correct') is not False or control_evaluation.get('oom')):
+                        break
+                control_status = _result_status(True, control_evaluation, False, control_timeout, None)
+                if control_status == 'passed' and not completed_evaluation(
+                        control_evaluation, config, task_path, control_model):
+                    raise RuntimeError(f'Incomplete final control evaluation evidence: {control_output}')
+                control['final_evaluation'] = {
+                    'evaluation_status': control_status, 'path': str(control_output),
+                    'sha256': hashlib.sha256(control_output.read_bytes()).hexdigest() if control_output.is_file() else None,
+                    'correct': control_evaluation.get('correct'),
+                    'candidate_latency_ms': control_evaluation.get('candidate_latency_ms'),
+                    'endpoint_sha256': hashlib.sha256(endpoint.read_bytes()).hexdigest(),
+                }
+                _atomic_json(folder / 'decision.json', protected_continuation)
 
         compile_success = (
             bool(evaluation["compiled"]) if evaluation and "compiled" in evaluation else None
@@ -1208,9 +1444,67 @@ def _run_experiment_locked(
             },
         )
         result_path = task_artifacts / "task_result.json"
+        if verified_comparison is not None:
+            result.metadata['verified_rule_comparison'] = verified_comparison
+        if protected_continuation is not None:
+            result.metadata['protected_continuation'] = protected_continuation
+        if archived_paths:
+            result.metadata['archived_baseline'] = {
+                'source_run': archived['source_run'],
+                'manifest_path': config.common_start_reuse_path,
+                'manifest_sha256': config.common_start_reuse_sha256,
+                'original_common_start_sha256': archived['common_start']['sha256'],
+                'ordinary_kernel_sha256': archived['ordinary_kernel']['sha256'],
+                'reused_control': bool((protected_continuation or {}).get(
+                    'common_start_control', {}).get('archived_control_reused')),
+            }
+
+        oom_evidence = []
+        for evidence in task_artifacts.glob('timed_generation/slot_*/verification/verification_passes.json'):
+            text = evidence.read_text()
+            if 'OutOfMemoryError' in text or 'CUDA out of memory' in text:
+                oom_evidence.append(str(evidence))
+        if any('out of memory' in str(v).lower() for v in
+               ((evaluation or {}).get('error'), (evaluation or {}).get('fatal_error'), agent_metadata.get('error'))):
+            oom_evidence.append('task_evaluation_or_agent_error')
+        if control_evaluation.get('oom') or any('out of memory' in str(control_evaluation.get(key)).lower()
+                                                for key in ('error', 'fatal_error')):
+            oom_evidence.append('common_start_control_evaluation')
+        if config.campaign_stop_file and oom_evidence:
+            from .resume_prefix import _atomic_json
+            request = {'reason': 'gpu_oom_requires_inspection', 'task_id': task_id,
+                       'evidence': oom_evidence, 'experience_committed': False}
+            result.metadata['infrastructure_contamination'] = request
+            result_path.write_text(json.dumps(result.to_dict(), indent=2) + '\n')
+            with results_path.open('a') as log:
+                log.write(json.dumps(result.to_dict()) + '\n')
+            _atomic_json(Path(config.campaign_stop_file), request)
+            raise RuntimeError(f'GPU OOM on task {task_id}: evidence retained; no experience committed')
+
+        if config.campaign_stop_file and Path(config.campaign_stop_file).exists():
+            request = _read_json(Path(config.campaign_stop_file))
+            if request.get('reason') == 'gpu_ownership_monitor_conflict':
+                result.metadata['infrastructure_contamination'] = request
+                result_path.write_text(json.dumps(result.to_dict(), indent=2) + '\n')
+                raise RuntimeError('GPU ownership conflict: task evidence retained; no experience committed')
 
         if memory_config is not None and write_store is not None:
             try:
+                rule_verification = None
+                if (config.memory_verified_rules and task_id not in config.memory_held_out_ids
+                        and status == 'passed' and optimization_metadata.get('runtime_improved') is True):
+                    from .verified_memory import qualify
+                    print(f'[{stage}] task {task_id}: checking observed edits for qualification', flush=True)
+                    qualification, rule_verification = qualify(
+                        _run_child, config, env, task_path, task_id, runtime, initial_kernel_path,
+                        kernel_path, task_artifacts,
+                        optimization_metadata=optimization_metadata,
+                    )
+                    result.metadata['verified_rule_qualification'] = qualification
+                    if config.campaign_stop_file and _read_json(Path(config.campaign_stop_file)).get(
+                        'reason'
+                    ) == 'gpu_ownership_monitor_conflict':
+                        raise RuntimeError('GPU ownership conflict during rule qualification')
                 compatibility = _compat_from_evaluation(
                     evaluation, config, build_compatibility=memory_build_compatibility
                 )
@@ -1226,6 +1520,7 @@ def _run_experiment_locked(
                     compatibility=compatibility,
                     write_store=write_store,
                     generation_retrievals_path=generation_retrievals_path,
+                    rule_verification=rule_verification,
                 )
                 if config.memory_folds:
                     memory_info = _blocked_ingest(config, task_id, pending_memory, ingest_kwargs)

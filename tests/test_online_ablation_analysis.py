@@ -109,12 +109,25 @@ def test_primary_estimator_uses_task_units_and_never_grants_strong_claim(tmp_pat
             (run/'task_results.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rr))
             runs.append({'name':name,'seed':seed,'arm':arm,'config':str(cp)})
     (tmp_path/'plan.json').write_text(json.dumps({'version':'memory-v5-accumulative-staged-v2',
-        'runs':runs,'seeds':[241110,241111],'task_order':split['task_order'],'split':str(sp),'opportunity_map':str(gp)}))
+        'runs':runs,'seeds':[241110,241111],'task_order':split['task_order'],'split':str(sp),'opportunity_map':str(gp),
+        'stages':[{'tasks_per_trajectory':i} for i in (25,50,75,100)],
+        'stage_signal_review':{'first_signal_stage':2,'minimum_joint_opportunity_tasks':12,'both_seed_harm_latency_ratio':1.10,'both_seed_excess_failures':3}}))
     result,flat=analyze(tmp_path,'accumulative_primary')
     assert len(flat)==400 and result['complete'] and result['inference_ready']
     assert result['beta']['estimate_log']==pytest.approx(.02)
     assert result['gamma']['estimate_log']==pytest.approx(.01)
     assert result['strong_self_evolution_proven'] is False
+    from scripts.analyze_memory_v5_online import review_primary_stage
+    assert review_primary_stage(tmp_path,1)[0]['decision']=='continue'
+    originals={}
+    for e in runs:
+        if e['arm']!='memory_on':continue
+        f=tmp_path/'experiments'/e['name']/'task_results.jsonl';originals[f]=f.read_text()
+        bad=[json.loads(l) for l in originals[f].splitlines()]
+        for r in bad:r['candidate_latency_ms']*=1.3
+        f.write_text(''.join(json.dumps(r)+'\n' for r in bad))
+    assert review_primary_stage(tmp_path,2)[0]['decision']=='hold_for_diagnosis'
+    for f,text in originals.items():f.write_text(text)
     path=tmp_path/'experiments'/runs[0]['name']/'task_results.jsonl'
     rr=[json.loads(l) for l in path.read_text().splitlines()];rr[0]['correct']=False
     path.write_text(''.join(json.dumps(r)+'\n' for r in rr))
@@ -123,10 +136,12 @@ def test_primary_estimator_uses_task_units_and_never_grants_strong_claim(tmp_pat
     assert result['missing_or_failed_joint_tasks']==[split['task_order'][0]]
 
 
-def test_prepared_primary_cannot_launch_or_query_gpu_without_authorization(monkeypatch):
+def test_prepared_primary_cannot_launch_or_query_gpu_without_authorization(monkeypatch,tmp_path):
     import scripts.run_memory_v5_full as driver
     root=Path(__file__).resolve().parents[1]
-    batch=root/'runs/accumulative_primary_20261110'
+    batch=tmp_path
+    (batch/'plan.json').write_text(json.dumps({'version':'memory-v5-accumulative-staged-v2','launch_allowed':False}))
+    monkeypatch.setattr(driver,'freeze_input',lambda path:{})
     monkeypatch.setattr(driver,'sample',lambda *a:pytest.fail('unapproved GPU admission'))
     monkeypatch.setattr('sys.argv',['driver','--batch',str(batch)])
     with pytest.raises(RuntimeError,match='budget/launch not approved'):

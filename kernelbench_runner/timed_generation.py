@@ -103,11 +103,38 @@ def request_costs(directory):
                      'cache-hit billing and full-policy cost require separate provider logs.'}
 
 
-def guard_verification(worker, path, *, max_passes=None):
+def _retry_verification_after_gpu_contention(original, source, answer, *, config, task_id, evidence):
+    """Retry exact-source verification while failed tests show competing CUDA contexts."""
+    from threading import Event
+    from .campaign_budget import check_task_boundary, gpu_contention_after_oom
+
+    attempts = []
+    while not answer[0]:
+        _, stdout, stderr, _ = answer
+        contention = gpu_contention_after_oom(config.gpu_id, stdout + '\n' + stderr)
+        if contention is None:
+            break
+        record = {'status': 'waiting_for_device', 'candidate_sha256': digest(source),
+                  **contention, 'stdout': stdout, 'stderr': stderr}
+        attempts.append(record)
+        save(evidence, attempts)
+        check_task_boundary(config.campaign_stop_file, evidence.parent, task_id,
+                            gpu_id=config.gpu_id, admission_wait=Event())
+        record['status'] = 'retrying_same_source'
+        save(evidence, attempts)
+        answer = original(source)
+        record.update(status='retry_returned', retry_success=answer[0])
+        save(evidence, attempts)
+    return answer
+
+
+def guard_verification(worker, path, *, max_passes=None, retry_gpu=None):
     """Stop infrastructure failures before an existing worker can refine them."""
     original = worker._single_verification_pass
     observations = []
     worker._candidate_local_timeouts = True
+    if retry_gpu is not None:
+        worker._candidate_cleanup_timeout_s = 30
 
     def guarded(source):
         if max_passes is not None and len(observations) >= max_passes:
@@ -117,6 +144,12 @@ def guard_verification(worker, path, *, max_passes=None):
         save(path, observations)
         worker._last_verification_cleanup = None
         answer = original(source)
+        if retry_gpu is not None and not answer[0]:
+            config, task_id = retry_gpu
+            evidence = path.with_name(f'gpu_contention_retry_{len(observations):02d}.json')
+            answer = _retry_verification_after_gpu_contention(
+                original, source, answer, config=config, task_id=task_id, evidence=evidence,
+            )
         success, stdout, stderr, violation = answer
         observation.update(status='returned', success=success, stdout=stdout, stderr=stderr,
                            violation=violation)
@@ -137,7 +170,8 @@ def guard_verification(worker, path, *, max_passes=None):
     return observations
 
 
-def execute(plan, directory, *, search_budget, generate, verify, measure, inputs=None):
+def execute(plan, directory, *, search_budget, generate, verify, measure, inputs=None,
+            repair_malformed=False):
     """Execute a fixed plan using adapters; persist before every external action.
 
     Adapters must return raw evidence and distinguish infrastructure errors by
@@ -198,8 +232,9 @@ def execute(plan, directory, *, search_budget, generate, verify, measure, inputs
         for slot in slots:
             index = slot['candidate_index']
             seed = slot['seed_source']
-            if not seed:
+            if not seed and not (repair_malformed and slot['refinement_budget']):
                 continue
+            seed = seed or ''
             (directory / f'seed_{index}.py').write_text(seed)
             slot['seed_sha256'] = digest(seed)
             slot['status'] = 'verifying'
@@ -349,17 +384,21 @@ def generation_context(config, index, retrieval_context):
     return retrieval_context
 
 
-def run(args, config, bridge, retrieval_context):
+def run(args, config, bridge=None, retrieval_context=None):
     """Concrete direct-only generation route, called by generate_one opt-in."""
-    from kernel_memory.initial_source_plan import build_plan, VERSION
+    from kernel_memory.initial_source_plan import build_plan
     from kernelbench_runner.adapter import wrap_kernel_as_modelnew
     from kernelbench_runner.completion import completed_evaluation
+    from kernelbench_runner.config import COMMON_START_OPTIMIZER_ADOPTION
     from kernelbench_runner.fairness import validate_fp32_source
     from kernelbench_runner.project_test import build_kernelagent_test_from_path
     from triton_kernel_agent.agent import TritonKernelAgent
     from triton_kernel_agent.worker import VerificationWorker
 
     config.validate()
+    config.validate_generation_isolation()
+    if bridge is not None or retrieval_context is not None:
+        raise ValueError('Initial generation cannot receive cross-task memory')
     if (config.generation_selection_protocol != SELECTION
             or os.environ.get('KERNELAGENT_FAIR_COMPARISON') != '1'
             or os.environ.get('KERNELAGENT_INVOCATION_PROTOCOL') != config.invocation_protocol
@@ -367,23 +406,8 @@ def run(args, config, bridge, retrieval_context):
         raise ValueError('Timed generation requires explicit timed-all-v1 fair environment')
     if type(args.task_id) is not int or args.task_id < 1:
         raise ValueError('Timed generation requires the actual target task ID in all arms')
-    memory_config = config.memory_config()
-    expected_read = memory_config is not None and memory_config.retrieval_enabled()
-    if bool(bridge is not None and bridge.enabled) != bool(expected_read):
-        raise ValueError('Timed generation memory delivery does not match configured arm')
-    if not expected_read and retrieval_context:
-        raise ValueError('Memory-off timed generation cannot receive retrieval context')
-    if expected_read and (bridge.config.namespace_id != config.memory_namespace_id
-                          or bridge.config.protocol != config.memory_protocol
-                          or bridge.config.normalized_mode() != config.memory_mode
-                          or bridge.task_id != args.task_id):
-        raise ValueError('Timed generation bridge/config mismatch')
-    if config.memory_initial_source_protocol == SOURCE and (
-            bridge is None or bridge.config.namespace_id != config.memory_namespace_id
-            or bridge.task_id != args.task_id):
-        raise ValueError('Initial source bridge/config owner or target mismatch')
-    plan = build_plan(bridge, args.candidate_count,
-                      protocol=VERSION if config.memory_initial_source_protocol == SOURCE else 'off',
+    common_start = config.memory_verified_adoption_protocol == COMMON_START_OPTIMIZER_ADOPTION
+    plan = build_plan(None, args.candidate_count, protocol='off',
                       verification_contract=config.evaluation_protocol,
                       invocation_protocol=config.invocation_protocol)
     directory = args.metadata_output.parent / 'timed_generation'
@@ -407,6 +431,19 @@ def run(args, config, bridge, retrieval_context):
         candidate_prompt = agent.prompt_manager.render_kernel_generation_prompt(
             problem_description=problem_source, test_code=test, no_cusolver=agent.no_cusolver,
             retrieval_context=context)
+        original_seed = None
+        if config.infrastructure_revalidation_manifest:
+            binding = json.loads(Path(config.infrastructure_revalidation_manifest).read_text())
+            item = binding['runs'][config.experiment_name]
+            original_root = Path(item['original_run_dir'])/'kernels'
+            original_tasks = list(original_root.glob(f'{args.task_id:03d}_*'))
+            if original_tasks:
+                original = original_tasks[0]/'timed_generation'
+                exposure = json.loads((original/f'slot_{index}'/'memory_exposure.json').read_text())
+                if exposure['prompt_sha256'] == digest(candidate_prompt):
+                    original_seed = (original/f'seed_{index}.py').read_text()
+                elif config.memory_mode == 'off' or args.task_id not in config.memory_held_out_ids:
+                    raise ValueError('Infrastructure replay changed an independent generation prompt')
         (directory / f'slot_{index}').mkdir(parents=True, exist_ok=True)
         save(directory / f'slot_{index}' / 'memory_exposure.json', {
             'protocol': config.memory_generation_anchor_protocol,
@@ -419,8 +456,11 @@ def run(args, config, bridge, retrieval_context):
                 args.model, [{'role': 'user', 'content': candidate_prompt}], max_tokens=20000,
                 phase='generation', temperature=0.8 + index * 0.1,
                 high_reasoning_effort=agent.high_reasoning_effort)
+        source = agent._extract_code_from_response(reply.content, prefer_kernel_function=True)
+        if original_seed is not None and digest(source or '') != digest(original_seed):
+            raise ValueError('Infrastructure replay changed its frozen candidate draw')
         return {'raw': reply.content, 'usage': reply.usage, 'finish_reason': reply.finish_reason,
-                'source': agent._extract_code_from_response(reply.content, prefer_kernel_function=True)}
+                'source': source}
 
     def verify_impl(index, source, refinements):
         work = directory / f'slot_{index}' / 'verification'
@@ -428,15 +468,22 @@ def run(args, config, bridge, retrieval_context):
         (work / 'logs').mkdir()
         worker = VerificationWorker(index, work, work / 'logs', openai_model=args.model,
                                     max_rounds=args.search_budget, test_timeout_s=args.test_timeout_s)
+        worker._candidate_progress_grace = common_start
         recorder = RecordedProvider(worker.provider, work / 'requests', max_calls=refinements)
         worker.provider = recorder
-        observations = guard_verification(worker, work / 'verification_passes.json', max_passes=refinements + 1)
+        from .campaign_budget import WAIT_FOR_ASSIGNED_GPU_ENV
+        retry_gpu = ((config, args.task_id) if config.campaign_stop_file
+                     and os.environ.get(WAIT_FOR_ASSIGNED_GPU_ENV) == '1' else None)
+        observations = guard_verification(
+            worker, work / 'verification_passes.json', max_passes=refinements + 1, retry_gpu=retry_gpu,
+        )
         started = time.monotonic()
         candidate_timeout = False
         try:
             with candidate_cache(config, args.task_id, index):
+                repair_options = {'repair_malformed': True} if common_start else {}
                 ok, final, error = worker.verify_with_refinement(
-                    source, [test], problem_source, max_refine_attempts=refinements)
+                    source, [test], problem_source, max_refine_attempts=refinements, **repair_options)
         except CandidateVerificationTimeout as exc:
             ok, final, error = False, exc.source, str(exc)
             candidate_timeout = True
@@ -477,16 +524,56 @@ def run(args, config, bridge, retrieval_context):
         for arch in config.gpu_arch:
             command.extend(['--gpu-arch', arch])
         started = time.monotonic()
-        with (folder / 'process.log').open('x') as log:
-            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
-            save(folder / 'process.json', {'pid': process.pid, 'command': command, 'status': 'running'})
-            try:
-                code = process.wait(timeout=config.evaluation_timeout_s)
-            except subprocess.TimeoutExpired:
-                save(folder / 'process.json', {'pid': process.pid, 'command': command,
-                                              'status': 'observation_timeout_child_may_be_live'})
-                raise RuntimeError(f'Measurement timeout; inspect original PID {process.pid}; no restart/kill')
-        save(folder / 'process.json', {'pid': process.pid, 'command': command, 'status': 'terminal', 'exit_code': code})
+        from .campaign_budget import WAIT_FOR_ASSIGNED_GPU_ENV
+        if (config.campaign_stop_file and not config.generation_control_path
+                and os.environ.get(WAIT_FOR_ASSIGNED_GPU_ENV) == '1'):
+            from threading import Event
+            from utils.owned_subprocess import run as run_owned, verify as verify_cleanup
+            from .campaign_budget import check_task_boundary
+            for attempt in range(2):
+                name = 'process' if attempt == 0 else 'process_retry'
+                try:
+                    result = run_owned(
+                        command, report_path=folder / f'{name}.owned.json',
+                        timeout=config.evaluation_timeout_s, cleanup_timeout_s=30,
+                        log_path=folder / f'{name}.log',
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    ownership = getattr(exc, 'owned_process', None)
+                    if ownership is None:
+                        raise
+                    report = verify_cleanup(ownership)
+                    save(folder / f'{name}.timeout.json', {'pid': report['root_pid'],
+                         'timeout_s': config.evaluation_timeout_s, 'owned_cleanup': ownership})
+                    try:
+                        saved = json.loads(output.read_text()) if output.is_file() else {}
+                    except (OSError, ValueError):
+                        saved = {}
+                    if completed_evaluation(saved, config, problem, kernel):
+                        code, pid = 0, report['root_pid']
+                        break
+                    if attempt == 1:
+                        raise RuntimeError(f'Candidate measurement timed out after a cleaned retry: {folder}') from exc
+                    if output.exists():
+                        output.rename(folder / 'first_timeout_evaluation.json')
+                    check_task_boundary(config.campaign_stop_file, folder, args.task_id,
+                                        gpu_id=config.gpu_id, admission_wait=Event())
+                else:
+                    code = result.returncode
+                    pid = result.owned_process['report']['root_pid']
+                    break
+        else:
+            with (folder / 'process.log').open('x') as log:
+                process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+                pid = process.pid
+                save(folder / 'process.json', {'pid': pid, 'command': command, 'status': 'running'})
+                try:
+                    code = process.wait(timeout=config.evaluation_timeout_s)
+                except subprocess.TimeoutExpired:
+                    save(folder / 'process.json', {'pid': pid, 'command': command,
+                                                  'status': 'observation_timeout_child_may_be_live'})
+                    raise RuntimeError(f'Measurement timeout; inspect original PID {pid}; no restart/kill')
+        save(folder / 'process.json', {'pid': pid, 'command': command, 'status': 'terminal', 'exit_code': code})
         if code != 0 or not output.exists():
             raise RuntimeError('Measurement process failed or omitted evidence')
         payload = json.loads(output.read_text())
@@ -516,29 +603,29 @@ def run(args, config, bridge, retrieval_context):
     try:
         state = execute(plan, directory, search_budget=args.search_budget,
                         generate=generate, verify=verify, measure=measure,
+                        repair_malformed=common_start,
                         inputs={'task_id': args.task_id, 'problem_path': str(problem),
                                 'problem_sha256': hashlib.sha256(problem.read_bytes()).hexdigest(),
                                 'test_code': test, 'retrieval_context': retrieval_context,
                                 'prompt': prompt, 'no_cusolver': agent.no_cusolver,
-                                'compatibility': bridge.compatibility if expected_read else None,
-                                'task_features': bridge.task_features if expected_read else None,
+                                'compatibility': None, 'task_features': None,
                                 'config': asdict(config)})
     finally:
         agent.cleanup()
     state['request_costs'] = request_costs(directory)
     save(directory / 'result.json', state)
     winner = state['slots'][state['selected_index']] if state['success'] else None
-    memory_decision = None
-    if winner and winner['candidate_origin'] == 'model_generated' and expected_read and config.memory_protocol == 'quality-v5':
-        from kernel_memory.adoption import report
-        is_anchor = config.memory_generation_anchor_protocol == 'slot-zero-v1' and state['selected_index'] < config.candidate_count - 1
-        delivery = bridge.retrieval_records[-1] if bridge.retrieval_records else None
-        if is_anchor and delivery:
-            delivery = dict(delivery, retrieved=[], prompt_sha256=digest(''))
-        memory_decision = report(winner['final_source'], delivery, candidate_available=True)
+    failure_counts = {}
+    if winner is None:
+        from collections import Counter
+        failure_counts = dict(Counter(slot['status'] for slot in state['slots']))
+    error = state.get('error')
+    if not error and failure_counts:
+        error = 'No verified and timed initial candidate (' + ', '.join(
+            f'{status}: {count}' for status, count in sorted(failure_counts.items())) + ')'
     return {'success': state['success'], 'route': 'kernelagent_timed_all',
             'details': {'session_dir': str(directory), 'generation_protocol': SELECTION,
-                        'status': state['status'], 'error': state.get('error')},
+                        'status': state['status'], 'error': error, 'slot_status_counts': failure_counts},
             'candidate_count': len(state['slots']), 'worker_id': state['selected_index'],
             'iterations': None, 'project_contract_test_provided': True,
             'project_contract_test_used': True,
@@ -546,9 +633,9 @@ def run(args, config, bridge, retrieval_context):
             'infrastructure_error': state['status'] == 'held',
             'selected_candidate_origin': winner['candidate_origin'] if winner else None,
             'selected_source_execution': winner['source_execution'] if winner else None,
-            'memory_decision': memory_decision,
+            'memory_decision': None,
             'memory_generation_anchor_protocol': config.memory_generation_anchor_protocol,
             'selected_generation_context_delivered': bool(winner and generation_context(config, state['selected_index'], retrieval_context)),
             'request_costs': state['request_costs'],
-            'error': state.get('error'), 'generation_budget': state['budget'],
+            'error': error, 'generation_budget': state['budget'],
             'generation_counts': state['counts']}

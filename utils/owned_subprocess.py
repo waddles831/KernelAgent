@@ -20,18 +20,22 @@ def verify(ownership, *, returncode=None):
     return report
 
 
-def run(command, *, report_path, timeout, capture_output=True, text=True, cwd=None, env=None, log_path=None):
+def run(command, *, report_path, timeout, capture_output=True, text=True, cwd=None, env=None,
+        log_path=None, cleanup_timeout_s=2, timeout_grace=None):
     if log_path is None:
         return _run(command, report_path=report_path, timeout=timeout,
-                    capture_output=capture_output, text=text, cwd=cwd, env=env)
+                    capture_output=capture_output, text=text, cwd=cwd, env=env,
+                    cleanup_timeout_s=cleanup_timeout_s, timeout_grace=timeout_grace)
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('x') as log:
         return _run(command, report_path=report_path, timeout=timeout,
-                    capture_output=capture_output, text=text, cwd=cwd, env=env, _log=log)
+                    capture_output=capture_output, text=text, cwd=cwd, env=env, _log=log,
+                    cleanup_timeout_s=cleanup_timeout_s, timeout_grace=timeout_grace)
 
 
-def _run(command, *, report_path, timeout, capture_output=True, text=True, cwd=None, env=None, _log=None):
+def _run(command, *, report_path, timeout, capture_output=True, text=True, cwd=None, env=None,
+         _log=None, cleanup_timeout_s=2, timeout_grace=None):
     if not capture_output or not text:
         raise ValueError('Owned reference runner requires text capture')
     report_path = Path(report_path).resolve()
@@ -39,7 +43,8 @@ def _run(command, *, report_path, timeout, capture_output=True, text=True, cwd=N
     if report_path.exists():
         raise FileExistsError('Owned process report already exists')
     supervisor = [sys.executable, '-m', 'utils.owned_process_supervisor',
-                  '--report', str(report_path), '--', *map(str, command)]
+                  '--report', str(report_path), '--cleanup-timeout-s', str(cleanup_timeout_s),
+                  '--', *map(str, command)]
     child_env = dict(os.environ if env is None else env)
     repo = str(Path(__file__).resolve().parents[1])
     child_env['PYTHONPATH'] = repo + os.pathsep + child_env.get('PYTHONPATH', '')
@@ -48,12 +53,19 @@ def _run(command, *, report_path, timeout, capture_output=True, text=True, cwd=N
                                text=True, cwd=cwd, env=child_env, start_new_session=True)
     timed_out = False
     try:
-        stdout, stderr = process.communicate(timeout=timeout)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            grace = timeout_grace(exc.output) if timeout_grace is not None else 0
+            if not grace:
+                raise
+            timeout += grace
+            stdout, stderr = process.communicate(timeout=grace)
     except subprocess.TimeoutExpired:
         timed_out = True
         process.send_signal(signal.SIGTERM)
         try:
-            stdout, stderr = process.communicate(timeout=4)
+            stdout, stderr = process.communicate(timeout=cleanup_timeout_s + 2)
         except subprocess.TimeoutExpired:
             # Do not declare cleanup successful or continue the experiment.
             process.kill()
@@ -61,7 +73,7 @@ def _run(command, *, report_path, timeout, capture_output=True, text=True, cwd=N
             raise RuntimeError('Owned supervisor did not acknowledge cleanup; inspection required')
     except BaseException:
         process.send_signal(signal.SIGTERM)
-        process.communicate(timeout=4)
+        process.communicate(timeout=cleanup_timeout_s + 2)
         raise
     if _log:
         _log.flush()

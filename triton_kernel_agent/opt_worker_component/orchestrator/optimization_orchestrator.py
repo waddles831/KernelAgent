@@ -21,9 +21,10 @@ import json
 import os
 import hashlib
 import logging
+import math
 import re
 from collections import deque
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from kernel_perf_agent.kernel_opt.roofline.ncu_roofline import RooflineAnalyzer
 from triton_kernel_agent.prompt_manager import PromptManager
 from triton_kernel_agent.worker import VerificationWorker
 from triton_kernel_agent.worker_util import _write_kernel_file
+from utils.diagnostic_feedback import verifier_feedback
 from utils.providers.base import BaseProvider
 
 
@@ -100,9 +102,24 @@ class OptimizationAttempt:
     compiler_resources: dict | None = None
     candidate_origin: str = "model"
     source_execution: dict | None = None
+    shared_search_feedback: dict | None = None
+
+    def for_search(self) -> OptimizationAttempt:
+        """Use paired prompt evidence while keeping local measurements for export."""
+        if self.shared_search_feedback is None:
+            return self
+        return replace(self, shared_search_feedback=None, **self.shared_search_feedback)
+
+    def as_record(self) -> dict:
+        record = asdict(self)
+        if self.shared_search_feedback is None:
+            record.pop('shared_search_feedback')
+        return record
 
     def format_for_prompt(self) -> str:
         """Format attempt for inclusion in optimization prompt."""
+        if self.shared_search_feedback is not None:
+            return self.for_search().format_for_prompt()
         status = "✓ IMPROVED" if self.is_improvement else "✗ NO IMPROVEMENT"
         if not self.passed_verification or (self.source_execution is not None and self.failure_stage):
             status = "✗ FAILED " + (self.failure_stage or "verification").upper()
@@ -141,7 +158,7 @@ class OptimizationAttempt:
                 )
         else:
             lines.append(
-                f"**Error**: {self.error_message[:200] if self.error_message else 'Unknown'}"
+                f"**Error**: {verifier_feedback(self.error_message)[:200] if self.error_message else 'Unknown'}"
             )
 
         return "\n".join(lines)
@@ -433,9 +450,11 @@ class OptimizationOrchestrator:
         best_sol_sol = baseline_sol
 
         # Optimization rounds
+        pairing = getattr(self, 'pairing_state', None)
+        literal_trial = pairing is not None and pairing.value.get('trial_protocol') == 'literal-proposal-v1'
         for round_num in range(1, max_opt_rounds + 1):
-            if getattr(self, 'pairing_state', None) is not None:
-                self.pairing_state.local_round(round_num)
+            if pairing is not None:
+                pairing.local_round(round_num)
             self.logger.info("")
             self.logger.info("=" * 80)
             self.logger.info(f"ROUND {round_num}/{max_opt_rounds}")
@@ -557,7 +576,8 @@ class OptimizationOrchestrator:
                         round_num=round_num,
                         worker_id=0,
                         candidate_source=current_kernel,
-                        local_attempts=[asdict(a) for a in recent_attempts],
+                        local_attempts=[a.as_record() for a in recent_attempts],
+                        **({'require_paired_source_gain': True} if literal_trial else {}),
                     )
                     if retrieval_error:self.logger.warning(f'[{round_num}] memory delivery unavailable: {retrieval_error}')
                 except Exception as e:
@@ -565,6 +585,16 @@ class OptimizationOrchestrator:
                         f"[{round_num}] memory retrieval failed: {e}"
                     )
                     experience_context = None
+                    retrieval_error = str(e)
+
+            exact_edit = None
+            if literal_trial:
+                if retrieval_error:
+                    raise RuntimeError(f'Literal target trial selection failed: {retrieval_error}')
+                if current_delivery:
+                    from kernel_memory.adoption import execute_proposal
+                    exact_edit = execute_proposal(current_delivery, current_kernel, round_num)
+                experience_context = None
 
             opt_prompt = self.prompt_manager.render_kernel_optimization_prompt(
                 problem_description=problem_description,
@@ -580,7 +610,7 @@ class OptimizationOrchestrator:
                 ),
                 pytorch_baseline_ms=pytorch_baseline_time,
                 current_best_ms=best_runtime_time,
-                error_feedback=error_feedback if error_feedback else None,
+                error_feedback=verifier_feedback(error_feedback) if error_feedback else None,
                 recent_attempts=recent_attempts if recent_attempts else None,
                 reflexions=self.reflexions[-self.history_size :]
                 if self.reflexions
@@ -604,20 +634,20 @@ class OptimizationOrchestrator:
             # Empty retrieval adds no reporting demand. Query UUIDs stay in the
             # audit envelope, not the prompt/cache key, so recovery can replay.
             # Save prompt
-            prompt_file = self.artifact_dir / f"round{round_num:03d}_opt_prompt.txt"
-            with open(prompt_file, "w") as f:
-                f.write(opt_prompt)
-
             # Short-term source feedback is identical with memory delivery on/off.
             current_attempt.parent_source = current_kernel
             current_attempt.timing_reference_source = best_runtime_kernel
-            # Generate optimized kernel
-            optimized_kernel = self._generate_optimized_kernel(opt_prompt, round_num)
-            if self.memory_bridge is not None and self.memory_bridge.enabled and self.memory_bridge.config.protocol=='quality-v5':
-                from kernel_memory.adoption import report
-                reply=(self.artifact_dir / f"round{round_num:03d}_opt_reply.txt").read_text()
-                current_attempt.memory_decision=report(reply,current_delivery,assembled_prompt=opt_prompt,
-                    worker_local_round_num=round_num,retrieval_error=retrieval_error,parent_source=current_kernel,candidate_available=bool(optimized_kernel))
+            if exact_edit is not None:
+                optimized_kernel, current_attempt.memory_decision = exact_edit
+            else:
+                prompt_file = self.artifact_dir / f"round{round_num:03d}_opt_prompt.txt"
+                prompt_file.write_text(opt_prompt)
+                optimized_kernel = self._generate_optimized_kernel(opt_prompt, round_num)
+                if self.memory_bridge is not None and self.memory_bridge.enabled and self.memory_bridge.config.protocol=='quality-v5':
+                    from kernel_memory.adoption import report
+                    reply=(self.artifact_dir / f"round{round_num:03d}_opt_reply.txt").read_text()
+                    current_attempt.memory_decision=report(reply,current_delivery,assembled_prompt=opt_prompt,
+                        worker_local_round_num=round_num,retrieval_error=retrieval_error,parent_source=current_kernel,candidate_available=bool(optimized_kernel))
             if not optimized_kernel:
                 error_feedback = "Kernel generation returned no complete code (empty or incomplete response). Return a complete kernel_function in a python code block."
                 current_attempt.failure_stage = "generation"
@@ -639,9 +669,18 @@ class OptimizationOrchestrator:
                 test_code,
                 problem_description,
                 round_num,
+                **({'max_refine_attempts': 0} if literal_trial else {}),
             )
+            if exact_edit is not None and optimized_kernel != exact_edit[0]:
+                raise RuntimeError('Verification changed the literal target edit')
             if current_attempt.parent_source is not None:
                 current_attempt.candidate_source = optimized_kernel
+            if exact_edit is None and optimized_kernel and current_delivery and current_attempt.memory_decision:
+                from kernel_memory.source_context import ADAPTATION_PROTOCOLS
+                if self.memory_bridge.config.extra.get('source_context_protocol') in ADAPTATION_PROTOCOLS:
+                    from kernel_memory.adoption import compare_implementation
+                    current_attempt.memory_decision['implementation'] = compare_implementation(
+                        current_attempt.memory_decision, current_delivery, current_kernel, optimized_kernel)
             if not success:
                 error_feedback = (
                     verify_error or "Previous attempt failed correctness check."
@@ -709,11 +748,27 @@ class OptimizationOrchestrator:
                 )
                 current_attempt.combined_sol_pct = new_sol
 
+            if (pairing is not None and pairing.value.get('feedback_protocol')
+                    and math.isfinite(new_time) and new_time > 0):
+                shared = pairing.feedback('candidate', current_kernel, {
+                    'time_after_ms': new_time,
+                    'compute_sol_pct': current_attempt.compute_sol_pct,
+                    'memory_sol_pct': current_attempt.memory_sol_pct,
+                    'combined_sol_pct': current_attempt.combined_sol_pct,
+                }, candidate=optimized_kernel)
+                new_time = shared['time_after_ms']
+                new_sol = shared['combined_sol_pct']
+                current_attempt.shared_search_feedback = dict(
+                    shared, improvement_pct=(best_runtime_time - new_time) / best_runtime_time * 100,
+                    is_improvement=new_time < best_runtime_time,
+                    config_changes=dict(sorted(current_attempt.config_changes.items())),
+                )
+
             # Add attempt to history
             self._record_attempt(current_attempt)
 
             # Generate reflexion for this attempt
-            reflexion = self._generate_reflexion(current_attempt)
+            reflexion = self._generate_reflexion(current_attempt.for_search())
             if reflexion:
                 self.reflexions.append(reflexion)
                 self._invocation_reflexions.append(reflexion)
@@ -1013,6 +1068,10 @@ class OptimizationOrchestrator:
             if not ncu_metrics:
                 return None, None, ncu_metrics
 
+        pairing = getattr(self, 'pairing_state', None)
+        if pairing is not None and pairing.value.get('feedback_protocol'):
+            ncu_metrics = pairing.feedback('parent_profile', current_kernel, ncu_metrics)
+
         # Run roofline analysis
         flat_metrics = _get_triton_kernel_metrics(ncu_metrics)
         roofline_result = self.bottleneck_analyzer.roofline.analyze(flat_metrics)
@@ -1177,6 +1236,8 @@ class OptimizationOrchestrator:
         test_code: list[str],
         problem_description: str,
         round_num: int,
+        *,
+        max_refine_attempts: int | None = None,
     ) -> tuple[bool, str, str]:
         """
         Verify kernel correctness with refinement attempts.
@@ -1190,6 +1251,7 @@ class OptimizationOrchestrator:
                 kernel_code=optimized_kernel,
                 test_code=test_code,
                 problem_description=problem_description,
+                **({'max_refine_attempts': max_refine_attempts} if max_refine_attempts is not None else {}),
             )
         )
 
@@ -1513,10 +1575,10 @@ class OptimizationOrchestrator:
         # When full-trajectory collection is enabled, export every attempt and
         # reflexion so success, regression and failure evidence is preserved.
         if self.collect_full_trajectory:
-            perf_metrics["attempts"] = [asdict(a) for a in self._invocation_attempts]
+            perf_metrics["attempts"] = [a.as_record() for a in self._invocation_attempts]
             perf_metrics["reflexions"] = [asdict(r) for r in self._invocation_reflexions]
         if self._invocation_attempts:
-            perf_metrics["last_attempt"] = asdict(self._invocation_attempts[-1])
+            perf_metrics["last_attempt"] = self._invocation_attempts[-1].as_record()
         if self._invocation_reflexions:
             perf_metrics["last_reflexion"] = asdict(self._invocation_reflexions[-1])
         if self.memory_bridge is not None:

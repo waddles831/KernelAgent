@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path
+from statistics import geometric_mean
 from kernel_memory.code_structure import loop_structure
 
 PROTOCOL = 'quality-v2'
@@ -86,6 +87,84 @@ def code_evidence(source, limit=1800):
             'scope':'actual source excerpt, not an inferred transformation'}
 
 
+def _optimizer_observation(record, evidence):
+    provenance = record['provenance']
+    position = provenance.get('optimizer_evidence')
+    if position is not None:
+        from kernel_memory.collector import optimization_attempt_fingerprint
+
+        payload_index = position['payload_index']
+        attempt_index = position['attempt_index']
+        if (type(payload_index) is not int or not 0 <= payload_index < len(evidence)
+                or type(attempt_index) is not int):
+            raise ValueError('Invalid optimizer evidence position')
+        payload = evidence[payload_index]
+        attempts = payload.get('attempts') or []
+        if not 0 <= attempt_index < len(attempts):
+            raise ValueError('Invalid optimizer attempt position')
+        attempt = attempts[attempt_index]
+        if optimization_attempt_fingerprint(payload, attempt) != position['sha256']:
+            raise ValueError('Optimizer attempt evidence hash mismatch')
+        return payload, attempt
+
+    # Historical records can only be enriched when their round key is unique.
+    matches = [(payload, attempt)
+               for payload in evidence
+               if payload.get('round_num') == record.get('round_num')
+               and payload.get('worker_id') == record.get('worker_id')
+               for attempt in payload.get('attempts') or []
+               if attempt.get('round_num') == provenance.get('worker_local_round_num')]
+    if len(matches) > 1:
+        raise ValueError('Ambiguous optimizer attempt evidence')
+    return matches[0] if matches else None
+
+
+def _enrich_compound_source(task_record, attempts, artifacts, continuation, timing):
+    """Store the measured start-to-final change without attributing gain to a move."""
+    from kernel_memory.experience_v5 import make_experience
+    from kernel_memory.semantics import actual_change
+
+    lineage = continuation['memory_application'].get('finalist_lineage') or []
+    if len(lineage) < 2:
+        return
+    parent = Path(artifacts['optimized_kernel_function']).read_text()
+    candidate = Path(artifacts['kernel_function']).read_text()
+    parent_sha = timing['parent_sha256']
+    candidate_sha = timing['candidate_sha256']
+    if (hashlib.sha256(parent.encode()).hexdigest() != parent_sha
+            or hashlib.sha256(candidate.encode()).hexdigest() != candidate_sha
+            or lineage[0]['parent_sha256'] != parent_sha
+            or lineage[-1]['candidate_sha256'] != candidate_sha
+            or any(left['candidate_sha256'] != right['parent_sha256']
+                   for left, right in zip(lineage, lineage[1:]))):
+        raise ValueError('Compound source timing does not bind the exact finalized code and lineage')
+    change = actual_change(parent, candidate)
+    if not change['changed']:
+        return
+    first = next((record for record in attempts if record.get('verification_passed') is True
+                  and record.get('candidate_sha256') == lineage[0]['candidate_sha256']
+                  and (record.get('code_evidence') or {}).get('parent_sha256') == parent_sha), {})
+    task_record['before_state'] = first.get('before_state')
+    task_record['actual_change'] = change
+    task_record['candidate_sha256'] = candidate_sha
+    task_record['code_evidence']['parent_sha256'] = parent_sha
+    task_record['measurement'] = {
+        'available': True, 'method': 'semantic-v3-paired-continuation',
+        'parent_relative': True, 'reference_candidate_sha256': parent_sha,
+        'local_speedup': 1 / geometric_mean(timing['candidate_over_parent']),
+        'paired_source_timing': timing,
+        'note': 'Measured end-to-end from the verified incumbent. The effect of individual edits is unresolved.',
+    }
+    task_record['effect_evidence'] = {
+        'status': 'paired_source_timing', 'independent_repetitions': 2,
+        'reliable_gain_established': False,
+        'scope': 'Observed combined source-task change. Transfer requires target validation.',
+    }
+    experience = make_experience(task_record, parent, candidate)
+    experience['paired_source_timing'] = timing
+    task_record['experience'] = experience
+
+
 def enrich_records(task_record, attempts, result, raw_evidence):
     protocol=(task_record.get('task_features') or {}).get('memory_protocol',PROTOCOL)
     task_record['memory_protocol']=protocol
@@ -115,60 +194,97 @@ def enrich_records(task_record, attempts, result, raw_evidence):
         expected = task_record['task_features']['runtime']['inputs']
         task_record['runtime_probe_matches_evaluation'] = geometry(observed) == geometry(expected)
         task_record['task_features']['runtime']['effective_evaluation_inputs'] = observed
+    source_timing = None
+    continuation = result.get('metadata', {}).get('protected_continuation')
+    if protocol == 'quality-v5' and task_record.get('verification_passed') is True and continuation:
+        from kernelbench_runner.verified_memory import source_continuation_timing
+
+        source_timing = source_continuation_timing(continuation, task_record['task_id'])
+    regressed = source_timing is not None and continuation['adopted'] is False
+    bound_pair = False
     for record in attempts:
         record['memory_protocol']=protocol
         if record['phase']=='generation':
             if protocol=='quality-v5':record['memory_decision']=task_record.get('memory_decision')
             record['action']['summary']='Generation internal-test evidence only; use the task-level verified implementation for code and final measurements.'
-        # Match exact per-attempt exported code by global/local round + worker.
-        for payload in raw_evidence:
-            if payload.get('round_num')!=record.get('round_num') or payload.get('worker_id')!=record.get('worker_id'):continue
-            for attempt in payload.get('attempts') or []:
-                if attempt.get('round_num')!=record['provenance'].get('worker_local_round_num'):continue
-                # Exposure and adoption exist even when generation yields no code.
-                # Keep the upstream report verbatim; do not invent missing reports.
-                if protocol=='quality-v5':
-                    record['memory_decision']=attempt.get('memory_decision')
-                if protocol in ('quality-v3','quality-v4','quality-v5'):
-                    if attempt.get('verification_contract') in ('semantic-v2','semantic-v3'):
-                        record['verification_contract']=attempt['verification_contract']
-                        record['invocation_protocol']=attempt.get('invocation_protocol','legacy')
-                        record['verification_passed']=bool(attempt.get('passed_verification'))
-                        record['verification_test_sha256']=attempt.get('verification_test_sha256')
-                    record['before_state']=attempt.get('before_state')
-                    record['after_state']=attempt.get('after_state')
-                source=attempt.get('candidate_source')
-                saved_best=payload.get('kernel_code')
-                if not source and saved_best and record.get('candidate_sha256') == hashlib.sha256(saved_best.encode()).hexdigest():
-                    source=saved_best
-                if source:
-                    record['code_evidence']=code_evidence(source)
-                    record['candidate_sha256']=record['code_evidence']['sha256']
-                    resources = attempt.get('compiler_resources')
-                    if resources is not None:
-                        if resources.get('source_sha256') != record['candidate_sha256']:
-                            raise ValueError('Compiler resource evidence source mismatch')
-                        record['code_evidence']['compiler_resources'] = resources
-                    from kernel_memory.collector import detect_transformation_tags
-                    record['transformation_tags'] = detect_transformation_tags(attempt, source)
-                    reference = attempt.get('timing_reference_source')
-                    if reference:
-                        record['measurement']['reference_candidate_sha256'] = hashlib.sha256(reference.encode()).hexdigest()
-                        record['measurement']['note'] += ('; reference is the optimizer incumbent; source diff uses the execution parent; candidate copied unchanged from owned source, not model-generated' if attempt.get('source_execution') is not None else '; reference is the measured optimizer incumbent; source diff uses the input to code generation')
-                    before=attempt.get('parent_source')
-                    if before:
-                        record['code_evidence']['parent_sha256'] = hashlib.sha256(before.encode()).hexdigest()
-                        diff='\n'.join(difflib.unified_diff(before.splitlines(),source.splitlines(),fromfile='parent',tofile='candidate',lineterm=''))
-                        record['code_evidence']['diff']=diff[:1600]
-                        record['code_evidence']['diff_truncated']=len(diff)>1600
-                    if protocol in ('quality-v4', 'quality-v5') and before:
-                        from kernel_memory.semantics import enrich_attempt
-                        enrich_attempt(record,before,source)
-                    if protocol=='quality-v5' and before:
-                        from kernel_memory.experience_v5 import make_experience
-                        record['experience']=make_experience(record,before,source)
-                    record['provenance']['candidate_code_available']=True
-                    record['provenance']['candidate_code_note']=('Exact candidate exported per attempt, including regressions/failures.' if attempt.get('candidate_source') else 'Historical returned best source recovered by matching the already-established candidate SHA256.')
+            continue
+        observation = _optimizer_observation(record, raw_evidence)
+        if observation is None:
+            continue
+        payload, attempt = observation
+        # Exposure and adoption exist even when generation yields no code.
+        # Keep the upstream report verbatim; do not invent missing reports.
+        if protocol=='quality-v5':
+            record['memory_decision']=attempt.get('memory_decision')
+        if protocol in ('quality-v3','quality-v4','quality-v5'):
+            if attempt.get('verification_contract') in ('semantic-v2','semantic-v3'):
+                record['verification_contract']=attempt['verification_contract']
+                record['invocation_protocol']=attempt.get('invocation_protocol','legacy')
+                record['verification_passed']=bool(attempt.get('passed_verification'))
+                record['verification_test_sha256']=attempt.get('verification_test_sha256')
+            record['before_state']=attempt.get('before_state')
+            record['after_state']=attempt.get('after_state')
+        source=attempt.get('candidate_source')
+        saved_best=payload.get('kernel_code')
+        if not source and saved_best and record.get('candidate_sha256') == hashlib.sha256(saved_best.encode()).hexdigest():
+            source=saved_best
+        if source:
+            record['code_evidence']=code_evidence(source)
+            record['candidate_sha256']=record['code_evidence']['sha256']
+            resources = attempt.get('compiler_resources')
+            if resources is not None:
+                if resources.get('source_sha256') != record['candidate_sha256']:
+                    raise ValueError('Compiler resource evidence source mismatch')
+                record['code_evidence']['compiler_resources'] = resources
+            from kernel_memory.collector import detect_transformation_tags
+            record['transformation_tags'] = detect_transformation_tags(attempt, source)
+            reference = attempt.get('timing_reference_source')
+            if reference:
+                record['measurement']['reference_candidate_sha256'] = hashlib.sha256(reference.encode()).hexdigest()
+                record['measurement']['note'] += ('; reference is the optimizer incumbent; source diff uses the execution parent; candidate copied unchanged from owned source, not model-generated' if attempt.get('source_execution') is not None else '; reference is the measured optimizer incumbent; source diff uses the input to code generation')
+            before=attempt.get('parent_source')
+            if before:
+                record['code_evidence']['parent_sha256'] = hashlib.sha256(before.encode()).hexdigest()
+                diff='\n'.join(difflib.unified_diff(before.splitlines(),source.splitlines(),fromfile='parent',tofile='candidate',lineterm=''))
+                record['code_evidence']['diff']=diff[:1600]
+                record['code_evidence']['diff_truncated']=len(diff)>1600
+            exact_pair = (source_timing and record.get('verification_passed') is True
+                          and record['code_evidence'].get('parent_sha256')
+                          == record['measurement'].get('reference_candidate_sha256')
+                          == source_timing['parent_sha256']
+                          and record['candidate_sha256'] == source_timing['candidate_sha256'])
+            if exact_pair and regressed:
+                record['measurement'] = {
+                    'available': True, 'method': 'semantic-v3-paired-continuation',
+                    'parent_relative': True, 'reference_candidate_sha256': source_timing['parent_sha256'],
+                    'local_speedup': 1 / geometric_mean(source_timing['candidate_over_parent']),
+                    'paired_regression': source_timing,
+                    'optimizer_measurement': record['measurement'],
+                    'note': 'Both paired sessions were slower than the incumbent beyond the measured same-code noise.',
+                }
+            if protocol in ('quality-v4', 'quality-v5') and before:
+                from kernel_memory.semantics import enrich_attempt
+                enrich_attempt(record,before,source)
+            if protocol=='quality-v5' and before:
+                from kernel_memory.experience_v5 import make_experience
+                experience = make_experience(record, before, source)
+                if exact_pair:
+                    experience['paired_regression' if regressed else 'paired_source_timing'] = source_timing
+                    bound_pair = True
+                record['experience'] = experience
+            record['provenance']['candidate_code_available']=True
+            record['provenance']['candidate_code_note']=('Exact candidate exported per attempt, including regressions/failures.' if attempt.get('candidate_source') else 'Historical returned best source recovered by matching the already-established candidate SHA256.')
+    if regressed and not bound_pair:
+        # A multi-round finalist may have no individual attempt with this parent.
+        # Keep its whole-continuation result without blaming an intermediate edit.
+        application = continuation.get('memory_application') or {}
+        task_record['paired_continuation_regression'] = {
+            **source_timing,
+            'delivered_source_ids': application.get('delivered_source_ids', []),
+            'observed_code_change': application.get('observed_code_change'),
+        }
+    elif source_timing is not None and not bound_pair:
+        _enrich_compound_source(task_record, attempts, result['artifacts'], continuation, source_timing)
     return task_record, attempts
 
 
@@ -195,12 +311,15 @@ def consolidate(store):
     for group in groups.values():
         for summary in build_summaries(group):
             summary['memory_protocol']=group[0].get('memory_protocol',PROTOCOL)
+            paired = next((a for a in group
+                           if a['record_id'] in summary['support_ids']
+                           and (a.get('experience') or {}).get('paired_source_timing')), None)
             if group and len({a.get('verification_contract') for a in group})==1 and group[0].get('verification_contract') in ('semantic-v2','semantic-v3'):
                 summary['verification_contract']=group[0]['verification_contract']
                 summary['invocation_protocol']=group[0].get('invocation_protocol','legacy')
                 summary['verification_passed']=all(a.get('verification_passed') is True and bool(a.get('verification_test_sha256')) for a in group)
             if summary['memory_protocol'] in ('quality-v3','quality-v4','quality-v5'):
-                exemplar=next((a for a in group if a.get('code_evidence')),group[0])
+                exemplar=paired or next((a for a in group if a.get('code_evidence')),group[0])
                 summary['before_state']=exemplar['before_state']
                 summary['after_state']=exemplar.get('after_state')
             if summary['memory_protocol'] in ('quality-v4', 'quality-v5'):
@@ -208,9 +327,12 @@ def consolidate(store):
                 summary['confidence_basis']='No independent repeated-timing confirmation; not a reliable-gain probability'
                 summary['lesson_status']='conditional_implementation_case'
                 summary['effect_evidence']={'reliable_gain_established':False,'status':('uncertain_small_delta' if all(a.get('effect_evidence',{}).get('status')=='uncertain_small_delta' for a in group) else 'single_observation_not_confirmed')}
-                summary['action']=group[0]['action']['summary']
+                if paired is not None:
+                    summary['confidence_basis'] = 'Two accepted source timings; target effect has not been measured'
+                    summary['effect_evidence']['status'] = 'paired_source_timing'
+                summary['action']=(paired or group[0])['action']['summary']
             if summary['memory_protocol']=='quality-v5':
-                summary['experience']=group[0].get('experience')
+                summary['experience']=(paired or group[0]).get('experience')
             summary['created_at']=max(a['created_at'] for a in group)
             summaries.append(summary)
     store.directory.mkdir(parents=True,exist_ok=True)

@@ -8,6 +8,8 @@ import difflib
 import hashlib
 import re
 
+from kernel_memory.code_structure import dot_load_strides
+
 
 def normalized_source(source):
     class StripDocstrings(ast.NodeTransformer):
@@ -28,6 +30,23 @@ def source_facts(source):
     try:tree=ast.parse(source)
     except SyntaxError:return {'parseable':False}
     primitives=sorted({n.func.attr for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name) and n.func.value.id=='tl'})
+    # Keep call occurrences as well as names: a grid can change its axes while
+    # still using the same set of Triton primitives.
+    program_coordinates = sorted(
+        ast.unparse(node) for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and (
+            isinstance(node.func, ast.Attribute) and node.func.attr in ('program_id', 'num_programs')
+            or isinstance(node.func, ast.Name) and node.func.id in ('program_id', 'num_programs')
+        )
+    )
+    compile_time_parameters = {}
+    for function in tree.body:
+        if isinstance(function, ast.FunctionDef):
+            parameters = function.args.posonlyargs + function.args.args + function.args.kwonlyargs
+            specialized = [arg.arg for arg in parameters if arg.annotation is not None
+                           and ast.unparse(arg.annotation) == 'tl.constexpr']
+            if specialized:
+                compile_time_parameters[function.name] = specialized
     # All static choices, not a claim about Triton's selected autotune winner.
     configurations=[]
     for n in ast.walk(tree):
@@ -39,6 +58,9 @@ def source_facts(source):
             for target in n.targets:
                 if isinstance(target,ast.Name) and target.id.startswith(('BLOCK','GROUP')):constants[target.id]=n.value.value
     return {'parseable':True,'triton_primitives':primitives,'static_constants':constants,
+            'program_coordinates':program_coordinates,
+            'compile_time_parameters':compile_time_parameters,
+            'dot_load_strides':dot_load_strides(tree),
             'autotune_choices':sorted(configurations)}
 
 
@@ -81,7 +103,10 @@ def actual_change(before,after):
     ordered=sorted(hunks,key=rank,reverse=True)
     focused='\n'.join('\n'.join(bounded_evidence_line(line) for line in h.splitlines()) for h in ordered) if ordered else diff
     bf,af=source_facts(before),source_facts(after)
-    facts={k:{'before':bf.get(k),'after':af.get(k)} for k in ('triton_primitives','static_constants','autotune_choices') if valid and bf.get(k)!=af.get(k)}
+    facts={k:{'before':bf.get(k),'after':af.get(k)} for k in (
+        'triton_primitives', 'static_constants', 'autotune_choices',
+        'program_coordinates', 'compile_time_parameters', 'dot_load_strides',
+    ) if valid and bf.get(k)!=af.get(k)}
     changed=valid and left!=right
     descriptions=[]
     for key,change in facts.items():
@@ -121,6 +146,12 @@ def enrich_attempt(record,before,after):
     else:effect='single_observation_not_confirmed'
     record['effect_evidence']={'status':effect,'relative_delta_threshold':.02,'independent_repetitions':1 if measured.get('available') else 0,
                                'reliable_gain_established':False,'note':'2% is a triage threshold, not a statistical significance test. Confirmation needs separately audited repeated timing.'}
+    if measured.get('paired_regression'):
+        record['effect_evidence'] = {
+            'status': 'paired_regression', 'independent_repetitions': 2,
+            'reliable_gain_established': False,
+            'note': 'Repeated slowdown on the exact source pair under the observed conditions.',
+        }
     record['strategy_eligible']=bool(change['changed'] and record['correctness_status'] in ('internal_passed','project_passed') and measured.get('available'))
     if record.get('code_evidence'):
         record['code_evidence'].update(excerpt=focused_code(after), excerpt_format='ranked_normalized_statements_v2', diff=change['diff'],diff_truncated=change['diff_truncated'],diff_scope=change['diff_scope'])

@@ -15,6 +15,21 @@ def tokens(text):
     except (tokenize.TokenError,IndentationError) as exc:
         raise ValueError('Malformed code evidence') from exc
 
+def span_has_code(parent,start,end):
+    """Inspect a quote in its original lexical context, including partial lines.
+
+    A valid span may start inside a suite, open call, or multiline string. It
+    need not tokenize independently. The complete parent remains authoritative.
+    """
+    try:
+        return any(t.type not in (tokenize.COMMENT,tokenize.NL,tokenize.NEWLINE,
+                       tokenize.INDENT,tokenize.DEDENT,tokenize.ENDMARKER)
+                   and t.start[0] <= end and t.end > (start,0)
+                   for t in tokenize.generate_tokens(
+                       io.StringIO(''.join(parent['lines'])).readline))
+    except (tokenize.TokenError,IndentationError) as exc:
+        raise ValueError('Malformed parent code evidence') from exc
+
 def parent_for(source,namespace_id,task_id):
     return dict(protocol=VERSION,namespace_id=namespace_id,task_id=task_id,
                 status='current_parent' if source else 'no_parent',sha256=sha(source) if source else None,
@@ -27,7 +42,7 @@ def anchor(value,parent):
             or end>len(parent['lines']) or value.get('parent_sha256')!=parent['sha256']):
         raise ValueError('Stale or unavailable parent span')
     quote=''.join(parent['lines'][start-1:end])
-    if value.get('quote')!=quote or not tokens(quote):raise ValueError('Invented or empty parent quotation')
+    if value.get('quote')!=quote or not span_has_code(parent,start,end):raise ValueError('Invented or empty parent quotation')
     return quote
 
 def validate(value,parent,decision):
@@ -40,10 +55,30 @@ def validate(value,parent,decision):
         return
     for item in retained:anchor(item,parent)
     for item in changes:
-        before=anchor(item,parent);replacement=item.get('replacement')
-        if not isinstance(replacement,str) or tokens(before)==tokens(replacement):raise ValueError('Textual no-op proposal')
+        anchor(item,parent);replacement=item.get('replacement')
+        if not isinstance(replacement,str):raise ValueError('Textual no-op proposal')
+        # Compare in the whole parent: isolated spans can have incomplete
+        # indentation/brackets/strings even when their replacement is valid.
+        source=''.join(parent['lines'])
+        changed=''.join(parent['lines'][:item['start_line']-1])+replacement+''.join(parent['lines'][item['end_line']:])
+        if tokens(source)==tokens(changed):raise ValueError('Textual no-op proposal')
         if not isinstance(item.get('reason'),str) or not item['reason'].strip():raise ValueError('Change reason required')
     if decision=='adapt' and not changes:raise ValueError('Adapt requires a parent-relative change')
+
+def apply_changes(parent, changes):
+    """Apply non-overlapping parent-bound edits without shifting line numbers."""
+    for change in changes:
+        anchor(change, parent)
+    lines = parent['lines'].copy()
+    boundary = len(lines)
+    for change in sorted(changes, key=lambda row: row['start_line'], reverse=True):
+        start, end = change['start_line'] - 1, change['end_line']
+        if end > boundary:
+            raise ValueError('Overlapping target edit spans')
+        lines[start:end] = [change['replacement']]
+        boundary = start
+    return ''.join(lines)
+
 
 def identity(proposal):
     return sha(json.dumps(proposal,sort_keys=True,ensure_ascii=False,allow_nan=False))

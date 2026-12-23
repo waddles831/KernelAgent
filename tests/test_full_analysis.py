@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -80,3 +81,31 @@ def test_full_report_preserves_failures_and_uses_common_populations(tmp_path):
     (tmp_path / 'task_type_manifest.json').write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match='exactly once'):
         analyze_full(tmp_path)
+
+
+def test_common_start_coverage_keeps_valid_control_when_treated_endpoint_times_out(tmp_path):
+    from kernelbench_runner.config import COMMON_START_OPTIMIZER_ADOPTION
+    from scripts.analyze_memory_v5_online import _primary_arm_rows
+
+    source = 'shared_incumbent'
+    common = tmp_path / 'common.json'
+    common.write_text(json.dumps({'binding': {'kernel_sha256': source},
+                                  'initial_state': {'initial_kernel_ms': 2.0}}))
+    diagnosis = hashlib.sha256(common.read_bytes()).hexdigest()
+    evaluation = tmp_path / 'control.json'
+    evaluation.write_text(json.dumps({'correct': True, 'candidate_latency_ms': 2.0}))
+    shared = {'ordinary_incumbent_sha256': source, 'retained_ratio': 1.0, 'adopted': False,
+              'branch_evidence': {'common_start_sha256': diagnosis, 'start_internal_ms': 2.0}}
+    control = dict(shared, final_evaluation={
+        'evaluation_status': 'passed', 'correct': True, 'candidate_latency_ms': 2.0,
+        'path': str(evaluation), 'sha256': hashlib.sha256(evaluation.read_bytes()).hexdigest(),
+        'endpoint_sha256': source,
+    })
+    treated = dict(shared, protocol=COMMON_START_OPTIMIZER_ADOPTION, common_start_path=str(common),
+                   common_start_sha256=diagnosis, common_start_control=control)
+    outcomes = _primary_arm_rows({'arm': 'paired'}, [
+        {'task_id': 33, 'evaluation_status': 'evaluation_timeout', 'correct': None,
+         'metadata': {'protected_continuation': treated}},
+    ], None)
+    assert outcomes['memory_off'][0]['candidate_latency_ms'] == 1.0
+    assert outcomes['memory_on'][0]['candidate_latency_ms'] is None

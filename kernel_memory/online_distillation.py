@@ -107,9 +107,9 @@ def consolidate_task(store, task_id, call, *, protocol=VERSION):
     """One bounded call per committed source task; deterministic evidence prefix.
 
     The final task result comes first, then one generation and four optimization
-    records if optimization exists, otherwise five generation records, in stored
-    order regardless of success or speed. Each source task's hypotheses
-    become available only to later tasks. No external bank is read.
+    records if optimization exists, otherwise five generation records. The fact
+    backend reserves space for a repeated regression if it falls after the prefix.
+    Each source task's hypotheses become available only to later tasks.
     """
     if store.read_only or not store.namespace_id:
         raise ValueError('consolidation requires a writable private run store')
@@ -119,6 +119,10 @@ def consolidate_task(store, task_id, call, *, protocol=VERSION):
     attempts = [r for r in store.read_attempts() if r['task_id'] == task_id]
     optimization = [r for r in attempts if r.get('phase') == 'optimization']
     generation = [r for r in attempts if r.get('phase') != 'optimization']
+    if protocol == 'mechanism-facts-v1':
+        regression = next((r for r in optimization if (r.get('measurement') or {}).get('paired_regression')), None)
+        if regression is not None and regression not in optimization[:4]:
+            optimization = optimization[:3] + [regression]
     selected = generation[:1] + optimization[:4] if optimization else generation[:5]
     engine = backend(protocol)
     packet = engine.evidence_packet(finals + selected, namespace_id=store.namespace_id,
@@ -174,12 +178,15 @@ def copy_prefix(source_store, destination_store, allowed_tasks):
         shutil.copytree(path, target)
 
 
-def attach_hypotheses(store, items, current_task_id, *, prior_task_ids=None, control='linked', exact_code_links=True):
+def attach_hypotheses(store, items, current_task_id, *, prior_task_ids=None, control='linked',
+                      exact_code_links=True, include_target_boundaries=False,
+                      require_matched_target_edits=False):
     """Attach only hypotheses linked to delivered cases, never a hidden bank.
 
     This is case-linked delivery, not semantic reranking. The target LLM must
     still check all hypothesized prerequisites; exact field citations establish
-    neither applicability nor causal validity.
+    neither applicability nor causal validity. When enabled, target outcomes
+    are linked only to source proposals implemented in the tested code.
     """
     if control not in ('linked', 'shuffled'):
         raise ValueError('Unknown hypothesis association control')
@@ -213,22 +220,51 @@ def attach_hypotheses(store, items, current_task_id, *, prior_task_ids=None, con
                 or any(not isinstance(s, str) or not s for s in delivered)):
             continue
         change = raw.get('actual_change') or {}
-        observations.append((set(delivered), {
+        source_ids = set(delivered)
+        conditions = {}
+        parent = (raw.get('code_evidence') or {}).get('parent_sha256')
+        measurement = raw.get('measurement')
+        scope = ('Observed source delivery; use the declaration and code evidence separately. '
+                 'This observation is not proof of adoption or causal memory benefit.')
+        if require_matched_target_edits:
+            execution = declaration.get('proposal_execution') or {}
+            executed = (declaration.get('status') == 'executed_edit' and raw.get('candidate_sha256')
+                        and execution.get('candidate_sha256') == raw['candidate_sha256']
+                        and execution.get('source_id') in source_ids)
+            if ((declaration.get('status') != 'reported' and not executed) or not parent
+                    or declaration.get('parent_code_sha256') != parent
+                    or change.get('changed') is not True):
+                continue
+            source_ids.intersection_update(
+                comparison.get('source_id') for comparison in declaration.get('implementation') or []
+                if comparison.get('status') == 'matches_selected_edit')
+            if not source_ids:
+                continue
+            if (measurement or {}).get('reference_candidate_sha256') != parent:
+                measurement = None
+            target = (raw.get('experience') or {}).get('conditions') or {}
+            conditions = {'target_conditions': {key: target[key] for key in (
+                'ops', 'inputs', 'module_parameters', 'state_primary', 'state_metrics', 'tile_values')
+                if key in target}}
+            scope = ('The tested code matches the target edit proposed for the linked source. '
+                     'Its outcome applies to this target parent and timing reference.')
+        observations.append((source_ids, {
             'target_task_id': task, 'target_record_id': raw['record_id'],
             'raw_record_sha256': digest(raw), 'retrieval_id': exposure.get('retrieval_id'),
             'self_reported_decision': declaration.get('decision'),
             'declaration_status': declaration.get('status'),
+            **({'observed_implementation': declaration['implementation']}
+               if declaration.get('implementation') else {}),
             'candidate_sha256': raw.get('candidate_sha256'),
-            'parent_sha256': (raw.get('code_evidence') or {}).get('parent_sha256'),
+            'parent_sha256': parent,
             'correctness_status': raw.get('correctness_status'),
             'actual_change': {k: change[k] for k in ('status', 'changed', 'observed_facts', 'action_key') if k in change},
-            'measurement': raw.get('measurement'),
-            'scope': 'Observed use of the source case, not proof that this specific hypothesis was adopted. '
-                     'Declaration is self-report; full code/diff retained in raw record. '
-                     'Implementation fidelity and causal memory benefit remain unestablished.'}))
+            'measurement': measurement,
+            'scope': scope, **conditions}))
     for item in items:
         item.pop('hypothesis_control', None)
         item.pop('hypothesis_code_binding', None)
+        item.pop('prior_target_boundary', None)
         refs = set(item.get('evidence_ids') or [])
         refs.add(item['source_id'])
         final = final_by_id.get(item['source_id'])
@@ -256,6 +292,12 @@ def attach_hypotheses(store, items, current_task_id, *, prior_task_ids=None, con
                     'case_record_id': final['record_id'], 'source_task_id': final['task_id'],
                     'candidate_sha256': code_sha, 'attempt_record_ids': ids,
                     'scope': 'Exact owned source-task candidate bytes only; not semantic equivalence, causal gain or verified transfer.'}
+        linked = [observation for delivered, observation in observations if refs.intersection(delivered)]
+        if include_target_boundaries:
+            from kernel_memory.source_context import compact_target_observation
+            boundary = compact_target_observation(linked)
+            if boundary:
+                item['prior_target_boundary'] = boundary
         attached = []
         bindings = []
         for result in prior:
@@ -278,7 +320,6 @@ def attach_hypotheses(store, items, current_task_id, *, prior_task_ids=None, con
                         'reliable_gain_established': False,
                         'content': hypothesis,
                     })
-                    linked = [observation for delivered, observation in observations if refs.intersection(delivered)]
                     if linked:
                         # Whole observations only, bounded independently of outcomes.
                         retained = linked[-3:]

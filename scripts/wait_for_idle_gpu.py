@@ -10,6 +10,7 @@ class GPUState:
     memory_mib: int
     utilization: int
     compute_pids: tuple[int, ...]
+    uuid: str | None = None
 
 
 def sample(gpu):
@@ -18,10 +19,10 @@ def sample(gpu):
             ['nvidia-smi', '-i', str(gpu), *fields, '--format=csv,noheader,nounits'],
             check=True, capture_output=True, text=True, timeout=15)
         return result.stdout.strip()
-    raw = query(['--query-gpu=memory.used,utilization.gpu'])
-    memory, utilization = (int(part.strip()) for part in raw.split(','))
+    raw = query(['--query-gpu=uuid,memory.used,utilization.gpu'])
+    uuid, memory, utilization = (part.strip() for part in raw.split(','))
     processes = query(['--query-compute-apps=pid'])
-    return GPUState(memory, utilization, tuple(int(pid.strip()) for pid in processes.splitlines() if pid.strip()))
+    return GPUState(int(memory), int(utilization), tuple(int(pid.strip()) for pid in processes.splitlines() if pid.strip()), uuid)
 
 
 def next_streak(streak, state, max_memory_mib):

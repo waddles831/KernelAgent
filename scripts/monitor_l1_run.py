@@ -16,6 +16,10 @@ import subprocess
 import sys
 import time
 
+# Script invocation otherwise prefers an editable-installed sibling checkout.
+# Only this monitor's own repository may supply its checkpoint helper.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 
 def descendant_groups(pid: int) -> set[int]:
     """Include runner children which start their own sessions for timeouts."""
@@ -76,7 +80,7 @@ def audit(records: list[dict], config: dict) -> str | None:
                                ('generation_failed', 'generation_timeout') for r in records[-3:]):
         return 'Three consecutive generation failures/timeouts; inspect before proceeding'
     if config['memory_mode'] == 'continual' and records:
-        store = Path(config['memory_dir']) / 'task_results.jsonl'
+        store = Path(config['output_root']) / config['experiment_name'] / 'memory' / 'task_results.jsonl'
         data = store.read_text() if store.exists() else ''
         stored = [json.loads(line) for line in data.splitlines() if line.strip()]
         stored_ids = [r['task_id'] for r in stored]

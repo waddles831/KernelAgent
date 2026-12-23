@@ -2,7 +2,8 @@
 
 Shared replay is experimental noise control, not an online memory namespace.
 Every entry retains immutable producer request/cache/HTTP evidence. Incomplete
-origins fail closed before any replacement call; callers must serialize arms.
+origins fail closed before any replacement call. Parallel arms serialize requests
+for the same cache key.
 """
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 
 ENV = 'KERNELAGENT_GENERATION_PAIR_SCOPE'
+CONCURRENT_ENV = 'KERNELAGENT_CONCURRENT_PAIR_CACHE'
 VERSION = 'replicate-task-slot-request-pair-v1'
 OPTIMIZATION_VERSION = 'worker-phase-request-pair-v1'
 
@@ -87,7 +89,16 @@ def verify_origin(path, api, cache_directory, reply=None, scope=None):
     attempted = json.loads(attempt.read_text())
     if attempted['status'] != 'completed' or attempted['producer_request'] != value['producer_request']:
         raise ValueError('Incomplete paired attempt')
-    request_path = Path(value['producer_request'])
+    snapshot = value.get('producer_request_snapshot')
+    producer_path = Path(value['producer_request'])
+    if snapshot is None:
+        request_path = producer_path
+    else:
+        request_path = path.parent / (value['cache_key'] + '.pair_request.json')
+        if Path(snapshot) != request_path or request_path.is_symlink():
+            raise ValueError('Paired producer request snapshot path mismatch')
+        if producer_path.is_file() and file_sha(producer_path) != value['producer_request_sha256']:
+            raise ValueError('Paired producer request changed')
     if file_sha(request_path) != value['producer_request_sha256']:
         raise ValueError('Paired producer request changed')
     producer = json.loads(request_path.read_text())
@@ -108,7 +119,7 @@ def verify_origin(path, api, cache_directory, reply=None, scope=None):
     call_id = original['request_metadata']['transport']['call_id']
     if call_rows(value['producer_transport_path'], call_id) != value['producer_transport_events']:
         raise ValueError('Paired original HTTP events changed')
-    matches = [r for r in rows(value['producer_cache_event_path']) if any(
+    matches = [r for r in rows(value['producer_cache_event_path']) if r.get('cache_hit') is False and any(
         (m or {}).get('transport', {}).get('call_id') == call_id for m in r.get('request_metadata', []))]
     if (matches != [value['producer_cache_event']] or matches[0]['cache_hit'] is not False
             or matches[0].get('cache_key') != value['cache_key']):
@@ -142,10 +153,17 @@ def request_scope(provider, api, packet, request_path, draw_index):
     packet['paired_scope'] = dict(scope, protocol=version, phase=phase, draw_index=draw_index)
     packet['paired_origin'] = str(origin)
     with (directory / f'{key}.pair_lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # The owning worker already bounds the complete generation or optimizer
+        # phase, including any wait for the original producer.
+        lock_mode = fcntl.LOCK_EX
+        if os.environ.get(CONCURRENT_ENV) != '1':
+            lock_mode |= fcntl.LOCK_NB
+        fcntl.flock(lock, lock_mode)
         if entry.exists() != origin.exists():
             raise ValueError('Incomplete paired sample; no resample/recovery')
         replay_only = json.loads(os.environ.get('KERNELAGENT_PAIRED_REPLAY_ONLY_TASKS', '[]'))
+        if isinstance(replay_only, dict):
+            replay_only = replay_only.get(scope['pair_id'], [])
         if (version == VERSION and phase == 'generation'
                 and scope['task_id'] in replay_only and not origin.exists()):
             raise ValueError('Recovery requires original candidate response; no replacement HTTP draw')
@@ -155,14 +173,20 @@ def request_scope(provider, api, packet, request_path, draw_index):
             with attempt.open('x') as handle:
                 json.dump({'status': 'entered', 'producer_request': str(Path(request_path).resolve()), 'cache_key': key}, handle)
         os.environ['KERNELAGENT_RESPONSE_CACHE_DIR'] = str(directory)
+        event_path = Path(os.environ['KERNELAGENT_RESPONSE_CACHE_EVENTS']).resolve()
+        event_offset = event_path.stat().st_size if event_path.exists() else 0
 
         def finish(reply):
             original = asdict(reply)
             call_id = (reply.request_metadata or {}).get('transport', {}).get('call_id')
             if not call_id:
                 raise ValueError('Paired sample lacks original transport call ID')
-            event_path = Path(os.environ['KERNELAGENT_RESPONSE_CACHE_EVENTS']).resolve()
-            matches = [r for r in rows(event_path) if any(
+            # A replay reuses the original HTTP call ID, including on the same
+            # arm after an operational interruption. Inspect just this call.
+            with event_path.open('rb') as events:
+                events.seek(event_offset)
+                appended = [json.loads(line) for line in events if line.strip()]
+            matches = [r for r in appended if any(
                 (m or {}).get('transport', {}).get('call_id') == call_id for m in r.get('request_metadata', []))]
             if len(matches) != 1 or matches[0]['cache_key'] != key:
                 raise ValueError('Paired cache event missing/ambiguous')
@@ -174,9 +198,14 @@ def request_scope(provider, api, packet, request_path, draw_index):
                 raise ValueError('Paired sample unexpectedly regenerated')
             transport_path = Path(os.environ['KERNELAGENT_LLM_EVENTS']).resolve()
             transport_path = transport_path.with_name(transport_path.stem + '_transport.jsonl')
+            producer_request = Path(request_path).resolve()
+            request_snapshot = directory / f'{key}.pair_request.json'
+            with request_snapshot.open('xb') as handle:
+                handle.write(producer_request.read_bytes())
             value = {'protocol': version, 'cache_key': key, 'cache_entry_sha256': file_sha(entry),
-                     'producer_request': str(Path(request_path).resolve()),
-                     'producer_request_sha256': file_sha(request_path),
+                     'producer_request': str(producer_request),
+                     'producer_request_snapshot': str(request_snapshot),
+                     'producer_request_sha256': file_sha(request_snapshot),
                      'producer_cache_event_path': str(event_path), 'producer_cache_event': event,
                      'producer_transport_path': str(transport_path),
                      'producer_transport_events': call_rows(transport_path, call_id)}
@@ -184,8 +213,10 @@ def request_scope(provider, api, packet, request_path, draw_index):
             temporary.write_text(json.dumps({'status': 'completed', 'producer_request': str(Path(request_path).resolve()), 'cache_key': key}))
             temporary.replace(attempt)
             value['attempt_sha256'] = file_sha(attempt)
-            with origin.open('x') as handle:
+            published = origin.with_suffix('.tmp')
+            with published.open('x') as handle:
                 json.dump(value, handle, indent=2)
+            published.replace(origin)
             verify_origin(origin, api, directory, original, packet['paired_scope'])
 
         try:

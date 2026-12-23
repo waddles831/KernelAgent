@@ -110,6 +110,32 @@ def test_source_hypothesis_gets_committed_target_rejection_without_promotion(tmp
     assert unrelated['distilled_hypotheses'] == []
 
 
+def test_matched_boundary_follows_the_tested_edit_and_its_incumbent(tmp_path):
+    store = store_at(tmp_path / 'memory')
+    for task in (1, 2, 3, 4):
+        seed(store, task)
+    store.append_attempts([
+        {'record_id': f'use{task}', 'task_id': task, 'correctness_status': 'internal_passed',
+         'measurement': {'local_speedup': 0.8, 'reference_candidate_sha256': reference},
+         'code_evidence': {'parent_sha256': 'parent'}, 'actual_change': {'changed': True},
+         'experience': {'conditions': {'state_primary': 'memory'}},
+         'memory_decision': {'status': 'reported', 'parent_code_sha256': 'parent',
+             'exposure': {'task_id': task, 'memory_namespace_id': 'own',
+                          'delivered_source_ids': ['final1', 'final2']},
+             'implementation': [{'source_id': 'final1', 'status': 'matches_selected_edit'},
+                                {'source_id': 'final2', 'status': 'differs_from_selected_edit'}]}}
+        for task, reference in ((3, 'parent'), (4, 'other'))
+    ])
+    matched = {'source_id': 'final1'}
+    changed = {'source_id': 'final2'}
+    attach_hypotheses(store, [matched, changed], 5, include_target_boundaries=True,
+                      require_matched_target_edits=True)
+    boundary = matched['prior_target_boundary']
+    assert boundary['target_task_id'] == 3
+    assert boundary['target_conditions'] == {'state_primary': 'memory'}
+    assert 'prior_target_boundary' not in changed
+
+
 def test_shuffled_association_preserves_owned_hypothesis_and_excludes_future(tmp_path):
     store = store_at(tmp_path / 'memory')
     for task, family in ((2, 'matmul'), (53, 'reduction'), (82, 'other')):

@@ -155,6 +155,8 @@ def _item_from_attempt(
         "caveat": (
             "generation internal correctness test only; no performance or profile evidence"
             if attempt.get("phase") == "generation" else
+            "repeated paired slowdown on the source; revalidate on the target"
+            if measurement.get("paired_regression") else
             "single attempt; parent-relative optimizer telemetry, not the project evaluator"
         ),
         "confidence": None,
@@ -186,6 +188,10 @@ def _item_from_task_result(
     observed_bits = [f"final status={record.get('evaluation_status')}"]
     if speedup is not None:
         observed_bits.append(f"task speedup vs torch.compile {float(speedup):.3f}x")
+    source_measurement = record.get('measurement') or {}
+    paired = source_measurement.get('paired_source_timing')
+    if paired:
+        observed_bits.append(f"paired source speedup vs ordinary incumbent {source_measurement['local_speedup']:.3f}x")
     ops = ", ".join(source_features.get("op_hints") or []) or "unknown ops"
     record_key = _record_compat_key(record.get("compatibility"))
     return {
@@ -205,7 +211,8 @@ def _item_from_task_result(
         "applicability": f"ops=[{ops}]; route={record.get('route')}",
         "observed": "; ".join(observed_bits),
         "caveat": (
-            "task-level project-evaluator result (vs torch.compile); not a "
+            "paired source timing applies to the combined change on this workload"
+            if paired else "task-level project-evaluator result (vs torch.compile); not a "
             "per-kernel action and not parent-relative"
         ),
         "confidence": None,
@@ -267,7 +274,9 @@ def retrieve_measured(
     query_nonce: str = "",
     semantic_pool: bool = False,
     semantic_pool_protocol: str = "score-prefix-v1",
+    prefer_distinct_sources: bool = False,
     prior_task_ids: frozenset[int] | None = None,
+    require_paired_source_gain: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Return ``(items, stats)`` with bounded, ranked measured experience."""
     if retrieval_policy=='disabled':
@@ -360,6 +369,9 @@ def retrieve_measured(
             if item['kind'] == 'summary':
                 examples = [records.get(ref, {}) for ref in record.get('support_ids', [])]
                 example = next((r for r in examples if r.get('code_evidence')), examples[0] if examples else {})
+                experience = record.get('experience') or {}
+                if experience.get('paired_source_timing'):
+                    example = next(r for r in examples if r.get('record_id') in experience['evidence_ids'])
                 item['code_evidence'] = example.get('code_evidence')
                 item['runtime'] = (example.get('task_features') or {}).get('runtime')
                 item['effect_evidence']=record.get('effect_evidence')
@@ -408,6 +420,11 @@ def retrieve_measured(
         "excluded_irrelevant": 0,
         "foreign_used": False,
     }
+    if require_paired_source_gain:
+        from kernel_memory.adoption import has_paired_source_gain
+        measured = [item for item in candidates if has_paired_source_gain(item)]
+        stats['excluded_unpaired_source_edits'] = len(candidates) - len(measured)
+        candidates = measured
 
     filtered: list[dict[str, Any]] = []
     for item in candidates:
@@ -514,7 +531,7 @@ def retrieve_measured(
                 if len(selected)>=max_items:break
             if semantic_pool_protocol == 'final-and-change-v1':
                 from kernel_memory.candidate_pool import source_contrasts
-                selected = source_contrasts(qualified, max_items)
+                selected = source_contrasts(qualified, max_items, prefer_distinct_sources=prefer_distinct_sources)
                 stats['semantic_pool_protocol'] = semantic_pool_protocol
                 stats['pool_selected_source_ids'] = [i['source_id'] for i in selected]
                 stats['pool_omitted_source_ids'] = [i['source_id'] for i in qualified

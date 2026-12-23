@@ -14,6 +14,9 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_KERNELBENCH_ROOT = REPO_ROOT.parent / "KernelBench"
+PROTECTED_RULE_ADOPTION = "protected-incumbent-v1"
+PROTECTED_OPTIMIZER_ADOPTION = "protected-optimizer-continuation-v1"
+COMMON_START_OPTIMIZER_ADOPTION = "common-start-optimizer-continuation-v1"
 
 
 @dataclass
@@ -29,6 +32,12 @@ class RunnerConfig:
     api_key_env: str = "OPENAI_API_KEY"
 
     gpu_id: int = 0
+    common_start_aux_gpu_id: int | None = None
+    common_start_extra_rounds: int = 1
+    common_start_feedback_protocol: str = 'off'
+    common_start_trial_protocol: str | None = None
+    common_start_reuse_path: str | None = None
+    common_start_reuse_sha256: str | None = None
     gpu_arch: list[str] = field(default_factory=lambda: ["Ampere"])
     cpu_worker_limit: int = 4
     candidate_count: int = 4
@@ -44,6 +53,8 @@ class RunnerConfig:
     benchmark_cache_policy: str = 'legacy'
     evaluation_protocol: str = 'legacy'
     resume_prefix_dir: str | None = None
+    # Same-campaign infrastructure replacements, bound by the driver review.
+    infrastructure_revalidation_manifest: str | None = None
     # Operational only: continue the same directory/namespace at a saved block
     # boundary. Never used to fork a new scientific trajectory.
     resume_in_place: bool = False
@@ -103,6 +114,9 @@ class RunnerConfig:
     memory_retrieval_seed: int = 42
     memory_protocol: str = "v1"
     memory_distillation_protocol: str = "off"
+    memory_verified_rules: bool = False
+    memory_verified_adoption_protocol: str | None = None
+    memory_verified_baseline: dict[str, str] | list[dict[str, str]] | None = None
     campaign_stop_file: str | None = None
     transport_error_hold_file: str | None = None
     memory_semantic_selection_protocol: str = "off"
@@ -153,6 +167,11 @@ class RunnerConfig:
         if unknown:
             raise ValueError(f"Unknown runner config keys: {', '.join(unknown)}")
         return cls(**data)
+
+    def validate_generation_isolation(self) -> None:
+        """Reject historical generation treatments at the execution boundary."""
+        if self.memory_initial_source_protocol != 'off' or self.memory_generation_anchor_protocol != 'off':
+            raise ValueError('Initial generation cannot use cross-task memory or historical source slots')
 
     def validate(self) -> None:
         if self.resume_in_place and (not self.memory_folds or self.resume_prefix_dir):
@@ -222,6 +241,13 @@ class RunnerConfig:
             if (not self.fair_comparison or self.llm_policy not in ('phase-v1', 'phase-v2')
                     or urlparse(self.api_base_url or '').hostname != 'api.deepseek.com'):
                 raise ValueError('Single-attempt policy requires fair calibrated official DeepSeek endpoint')
+        if bool(self.common_start_reuse_path) != bool(self.common_start_reuse_sha256):
+            raise ValueError('Archived common starts require a manifest path and SHA256')
+        if self.common_start_reuse_path and (
+            self.memory_verified_adoption_protocol != COMMON_START_OPTIMIZER_ADOPTION
+            or self.generation_control_path or self.resume_prefix_dir
+        ):
+            raise ValueError('Archived per-task starts require common-start paired optimization')
         if self.generation_selection_protocol not in ('legacy', 'timed-all-v1'):
             raise ValueError('Unknown generation selection protocol')
         if self.memory_initial_source_protocol not in ('off', 'initial-source-slot-v1'):
@@ -330,6 +356,63 @@ class RunnerConfig:
         if self.optimization_timeout_s < 1:
             raise ValueError("optimization_timeout_s must be positive seconds")
         memory = self.memory_config()
+        if type(self.memory_verified_rules) is not bool:
+            raise ValueError('Executable memory flag must be boolean')
+        protected_optimizers = (PROTECTED_OPTIMIZER_ADOPTION, COMMON_START_OPTIMIZER_ADOPTION)
+        if self.memory_verified_adoption_protocol not in (None, PROTECTED_RULE_ADOPTION, *protected_optimizers):
+            raise ValueError('Unknown verified-rule adoption protocol')
+        if self.memory_verified_adoption_protocol == PROTECTED_RULE_ADOPTION and not self.memory_verified_rules:
+            raise ValueError('Protected adoption requires executable memory')
+        if self.memory_verified_adoption_protocol in protected_optimizers and (
+                not self.optimize or self.optimization_strategy != 'greedy'
+                or not self.memory_folds or self.memory_mode not in ('off', 'continual')
+                or self.evaluation_protocol != 'semantic-v3' or self.invocation_protocol != 'explicit-state-v1'
+                or self.memory_verified_rules or self.memory_source_candidate_protocol != 'off'
+                or self.memory_mode == 'continual' and self.memory_distillation_protocol == 'off'):
+            raise ValueError('Protected optimizer continuation requires blocked paired O+ and semantic-v3')
+        if self.memory_verified_adoption_protocol == COMMON_START_OPTIMIZER_ADOPTION and (
+                self.memory_mode != 'continual' or not self.fair_comparison
+                or self.optimization_pair_protocol != 'worker-phase-request-pair-v1'):
+            raise ValueError('Common-start continuation requires blocked continual memory and paired optimization')
+        if (type(self.common_start_extra_rounds) is not int or self.common_start_extra_rounds not in (1, 2)
+                or self.common_start_extra_rounds == 2
+                and (self.memory_verified_adoption_protocol != COMMON_START_OPTIMIZER_ADOPTION
+                     or self.optimization_max_no_improvement < 2)):
+            raise ValueError('Two extra rounds require common-start optimization without a one-round plateau stop')
+        if (self.common_start_feedback_protocol not in ('off', 'shared-code-feedback-v1')
+                or self.common_start_feedback_protocol != 'off'
+                and self.common_start_extra_rounds != 2 and self.common_start_trial_protocol is None):
+            raise ValueError('Shared code feedback requires two common-start rounds or a literal trial')
+        if self.common_start_trial_protocol not in (None, 'literal-proposal-v1'):
+            raise ValueError('Unknown common-start trial protocol')
+        if self.common_start_trial_protocol and (
+                self.memory_verified_adoption_protocol != COMMON_START_OPTIMIZER_ADOPTION
+                or self.common_start_extra_rounds != 1
+                or self.memory_source_context_protocol != 'mechanism-first-v3'):
+            raise ValueError('A literal trial requires one common-start round and guarded adaptation')
+        aux = self.common_start_aux_gpu_id
+        if aux is not None and (self.memory_verified_adoption_protocol != COMMON_START_OPTIMIZER_ADOPTION
+                or type(aux) is not int or aux < 0 or aux == self.gpu_id
+                or not self.task_ids or len(self.memory_folds) < 2):
+            raise ValueError('An auxiliary search card requires a distinct device and a staged common start')
+        if self.memory_verified_baseline is not None:
+            baseline = self.memory_verified_baseline
+            entries = baseline if isinstance(baseline, list) else [baseline]
+            if (not self.memory_verified_rules or not entries
+                    or isinstance(baseline, list) and self.memory_verified_adoption_protocol != PROTECTED_RULE_ADOPTION
+                    or any(not isinstance(entry, dict) or set(entry) != {'path', 'sha256'}
+                           or not all(isinstance(v, str) and v for v in entry.values()) for entry in entries)):
+                raise ValueError('A frozen verified baseline requires executable memory and bound snapshots')
+        if self.memory_verified_rules and (
+            not self.optimize or self.optimization_strategy != 'greedy'
+            or not self.memory_folds or not self.memory_held_out_ids
+            or self.memory_mode != 'continual' or self.memory_protocol != 'quality-v5'
+            or self.evaluation_protocol != 'semantic-v3' or self.invocation_protocol != 'explicit-state-v1'
+            or self.memory_distillation_protocol == 'off'
+            or self.memory_semantic_selection_protocol != 'off' or self.memory_source_candidate_protocol != 'off'
+            or self.optimization_pair_protocol != 'off'
+        ):
+            raise ValueError('Executable memory requires blocked quality-v5, O+ greedy, distillation and semantic-v3')
         if self.memory_distillation_protocol not in ('off', 'mechanism-hypothesis-v3', 'mechanism-facts-v1'):
             raise ValueError('Unknown memory distillation protocol')
         if not isinstance(self.memory_hypothesis_delivery, bool):
@@ -342,9 +425,13 @@ class RunnerConfig:
             raise ValueError('Shuffled hypotheses require active owned automatic distillation/delivery')
         if self.memory_proposal_evidence_protocol not in ('off', 'parent-relative-v1'):
             raise ValueError('Unknown proposal evidence protocol')
-        if self.memory_proposal_evidence_protocol != 'off' and self.memory_source_context_protocol != 'complete-selected-v1':
-            raise ValueError('Parent-relative evidence requires complete selected context')
-        if self.memory_source_context_protocol not in ('off', 'complete-selected-v1'):
+        from kernel_memory.source_context import ADAPTATION_PROTOCOLS, PROTOCOLS
+        if (self.memory_source_context_protocol in ADAPTATION_PROTOCOLS
+                and self.memory_proposal_evidence_protocol != 'parent-relative-v1'):
+            raise ValueError('Target adaptation requires parent-relative evidence')
+        if self.memory_proposal_evidence_protocol != 'off' and self.memory_source_context_protocol not in PROTOCOLS:
+            raise ValueError('Parent-relative evidence requires a selected source context')
+        if self.memory_source_context_protocol not in ('off', *PROTOCOLS):
             raise ValueError('Unknown source context protocol')
         if self.memory_source_context_protocol != 'off' and (
             self.memory_semantic_selection_protocol != 'semantic-applicability-v5'

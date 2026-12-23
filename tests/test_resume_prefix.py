@@ -126,7 +126,7 @@ def test_blocked_in_place_keeps_distillation_snapshots_costs_and_skips_prefix(tm
     monkeypatch.setattr(runner,'_l1_task_map',lambda root:dict(zip(cfg.task_ids,problems)))
     monkeypatch.setattr(runner,'_prepare_environment',lambda config:{})
     reached=[]
-    def boundary(stop,root,task):
+    def boundary(stop,root,task,*,gpu_id,admission_wait=None):
         reached.append(task);raise RuntimeError('fixture reached new task before GPU')
     monkeypatch.setattr('kernelbench_runner.campaign_budget.check_task_boundary',boundary)
     monkeypatch.setattr('kernel_memory.ownership.initialize_run_memory',lambda *a:pytest.fail('must not allocate new memory'))
@@ -178,3 +178,14 @@ def test_blocked_recovery_rejects_partial_fold_changed_state_and_configuration(t
     cfg.pause_after_task_id=8
     with pytest.raises(ValueError,match='complete prequential'):
         cfg.validate()
+
+
+def test_script_monitor_pins_its_own_checkout_without_launching(tmp_path):
+    import subprocess
+    import sys
+    root=Path(__file__).resolve().parents[1]
+    code=('import runpy;runpy.run_path('+repr(str(root/'scripts/monitor_l1_run.py'))+
+          ',run_name="__offline_check__");import kernelbench_runner.resume_prefix as m;'
+          'assert callable(m.planned_pause);print(m.__file__)')
+    result=subprocess.check_output([sys.executable,'-c',code],cwd=tmp_path,text=True)
+    assert Path(result.strip()).resolve()==root/'kernelbench_runner/resume_prefix.py'

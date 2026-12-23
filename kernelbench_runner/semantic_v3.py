@@ -10,16 +10,24 @@ IMPLEMENTATION_SHA256=hashlib.sha256(Path(__file__).read_bytes()+Path(base.__fil
 RULES=('semantic-v3 adds fixed-shape finite-value tests: cumulative product must '
        'handle unit and mixed-scale factors against the same-device reference; '
        'eligible real-valued operators use signed inputs and nondefault signed state. '
+       'Probability-domain inputs keep their original domain. '
        'Do not assume factory uniform[0,1) values or default parameters. All v2 '
        'mutation, alias, structure, FP32 and tolerance requirements remain in force.')
 
 
 def operators(source):
-    names=[]
-    for n in ast.walk(ast.parse(source)):
-        if isinstance(n,ast.Call):
-            names.append(n.func.attr if isinstance(n.func,ast.Attribute) else n.func.id if isinstance(n.func,ast.Name) else '')
-    return set(names)
+    names = set()
+    for definition in ast.parse(source).body:
+        if (isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and definition.name in {'get_inputs', 'get_init_inputs'}):
+            continue
+        for node in ast.walk(definition):
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute):
+                    names.add(node.func.attr)
+                elif isinstance(node.func, ast.Name):
+                    names.add(node.func.id)
+    return names
 
 
 def cases_for(source,model,count):
@@ -33,7 +41,9 @@ def cases_for(source,model,count):
                     'sigmoid','softmax','log_softmax','gelu','softplus','tanh','softsign',
                     'ReLU','LeakyReLU','ELU','Hardtanh','Hardsigmoid','GELU','Softplus','Tanh',
                     'BatchNorm1d','BatchNorm2d','BatchNorm3d','GroupNorm','LayerNorm'}
-        if ops & signed_ops:cases[1]='finite_signed_input'
+        if ops & {'kl_div', 'KLDivLoss'}:
+            cases[1] = 'factory'
+        elif ops & signed_ops:cases[1]='finite_signed_input'
         elif ops & {'matmul','mm','bmm'}:cases[1]='finite_signed_matrix'
         if any(t.is_floating_point() and t.numel() for t in base.state_owner(model).state_dict().values()):
             cases[2]='finite_signed_state'

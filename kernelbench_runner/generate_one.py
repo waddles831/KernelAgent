@@ -27,7 +27,7 @@ def _json_safe(value: Any) -> Any:
 
 
 def _build_generation_memory(args, *, compatibility=None) -> tuple[Any, str | None]:
-    """Build a read-only memory bridge and retrieve seed-generation context.
+    """Historical replay helper for archived generation-retrieval inputs.
 
     Returns ``(bridge_or_None, context_or_None)``.  Retrieval happens before any
     seed exists, so only source-derived task features are known and the
@@ -84,7 +84,7 @@ def main() -> int:
         "--memory-config",
         type=Path,
         default=None,
-        help="Optional JSON memory configuration for seed-generation retrieval",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument("--memory-retrievals-output", type=Path, default=None)
     parser.add_argument("--run-id", default="unknown")
@@ -98,6 +98,8 @@ def main() -> int:
         help="Disable the project-evaluator correctness contract test",
     )
     args = parser.parse_args()
+    if args.memory_config is not None or args.memory_retrievals_output is not None:
+        parser.error('Cross-task memory is only available in optimization; remove generation memory arguments')
 
     if args.timed_generation_config is not None:
         # Reserve before retrieval (which can itself make a paid selector call).
@@ -120,6 +122,7 @@ def main() -> int:
             from kernelbench_runner.timed_generation import run
             config = RunnerConfig.from_json(args.timed_generation_config)
             config.validate()
+            config.validate_generation_isolation()
             for argument, configured in ((args.candidate_count, config.candidate_count),
                                          (args.search_budget, config.search_budget),
                                          (args.model, config.model), (args.seed, config.random_seed),
@@ -130,23 +133,13 @@ def main() -> int:
                     raise ValueError('Timed generation command/config mismatch')
             if args.no_project_contract:
                 raise ValueError('Timed generation cannot disable the project contract')
-            if config.generation_control_path and config.memory_mode == 'continual':
-                from .generation_environment import isolated_environment
-                compatibility = isolated_environment(args, config)
-                bridge, retrieval_context = _build_generation_memory(args, compatibility=compatibility)
-            else:
-                bridge, retrieval_context = _build_generation_memory(args)
-            metadata = run(args, config, bridge, retrieval_context)
+            metadata = run(args, config)
             code = metadata.pop('kernel_code')
             if code is not None:
                 args.kernel_output.parent.mkdir(parents=True, exist_ok=True)
                 args.kernel_output.write_text(code)
                 metadata['kernel_output'] = str(args.kernel_output.resolve())
             return _finish(args, metadata, bridge)
-        # Retrieve before constructing the router so the context reaches both
-        # the direct KernelAgent and Fuser routes.
-        bridge, retrieval_context = _build_generation_memory(args)
-
         # Verify candidates against the project evaluator's contract instead of
         # a self-generated test (float32, allclose 1e-3, output dtype match).
         contract_test = None
@@ -189,7 +182,6 @@ def main() -> int:
             target_platform="cuda",
             ignore_router_config=True,
             use_router_cache=False,
-            retrieval_context=retrieval_context,
             contract_verifier=contract_verifier,
         )
         result = router.solve(args.problem.resolve(), test_code=contract_test)
@@ -216,10 +208,6 @@ def main() -> int:
             composition = details.get("composition")
             if isinstance(composition, dict):
                 metadata["iterations"] = composition.get("rounds")
-        if bridge is not None and bridge.enabled and bridge.config.protocol=='quality-v5':
-            from kernel_memory.adoption import report
-            delivery=bridge.retrieval_records[-1] if bridge.retrieval_records else None
-            metadata['memory_decision']=report(result.kernel_code or '',delivery,candidate_available=bool(result.kernel_code))
         if result.kernel_code:
             import os
             if os.environ.get('KERNELAGENT_FAIR_COMPARISON') == '1':

@@ -210,8 +210,8 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Include PyTorch reference model in benchmark",
     )
-    parser.add_argument("--warmup", type=int, default=25)
-    parser.add_argument("--repeat", type=int, default=100)
+    parser.add_argument("--warmup", type=float, default=25)
+    parser.add_argument("--repeat", type=float, default=100)
     parser.add_argument("--size", type=int, default=4096, help="Problem size N")
     parser.add_argument("--device", type=str, default="cuda", choices=["cuda", "cpu"])
     parser.add_argument(

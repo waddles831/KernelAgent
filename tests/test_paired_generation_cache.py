@@ -86,6 +86,20 @@ def test_cross_arm_pairing_keeps_distinct_slots_context_and_independent_repeats(
     assert prefix_identity(arm('repeat2', 'r02'))['generation_pair_id'] == 'r02'
 
 
+def test_same_arm_replays_after_archiving_original_task_directory(tmp_path, monkeypatch):
+    arm, call, calls = setup(tmp_path, monkeypatch)
+    config = arm('paired')
+    original, request_path = call(config, 0)
+    original_request = request_path.read_bytes()
+    request_path.parent.rename(tmp_path / 'archived_task')
+
+    replay, replay_path = call(config, 0)
+
+    assert replay == original and len(calls) == 1
+    assert replay_path == request_path and replay_path.read_bytes() == original_request
+    assert (tmp_path / 'archived_task' / request_path.name).read_bytes() == original_request
+
+
 @pytest.mark.parametrize('mutation', ['origin_missing', 'entry_missing', 'entry_changed', 'producer_changed', 'http_missing', 'attempt_changed', 'cache_event_changed', 'busy'])
 def test_incomplete_corrupt_or_pending_sample_cannot_trigger_another_call(tmp_path, monkeypatch, mutation):
     arm, call, calls = setup(tmp_path, monkeypatch)

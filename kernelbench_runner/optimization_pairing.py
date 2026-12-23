@@ -1,5 +1,6 @@
 """Opt-in common draws for actual NVIDIA optimization worker positions."""
 from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ from .paired_generation_cache import ENV
 from .timed_generation import RecordedProvider, save
 
 VERSION = 'worker-phase-request-pair-v1'
+FEEDBACK_VERSION = 'shared-code-feedback-v1'
 CAPS = {'analysis': 1, 'optimization': 1, 'refinement': 3, 'reflexion': 1}
 
 
@@ -81,6 +83,40 @@ class State:
         self.data.update(status='completed', returned_kernel_sha256=hashlib.sha256(result[1].encode()).hexdigest(),
                          target_success=bool(result[0]))
         save(self.path, self.data)
+
+    def feedback(self, kind, parent, observed, *, candidate=None):
+        """Share one real observation at the same search position for exact code."""
+        p = self.value
+        if not p.get('feedback_protocol'):
+            return observed
+        parent_sha = hashlib.sha256(parent.encode()).hexdigest()
+        if (p['feedback_protocol'] != FEEDBACK_VERSION or not p.get('feedback_start_sha256')
+                or self.data['status'] != 'running' or self.data['local_round'] != 1
+                or parent_sha != self.data['parent_sha256']):
+            raise ValueError('Unbound common-start optimizer feedback')
+        binding = {
+            'protocol': FEEDBACK_VERSION, 'start_sha256': p['feedback_start_sha256'],
+            'task_id': p['task_id'], 'global_round': p['global_round'], 'worker': p['worker_index'],
+            'kind': kind, 'parent_sha256': parent_sha,
+            'candidate_sha256': hashlib.sha256(candidate.encode()).hexdigest() if candidate is not None else None,
+        }
+        key = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+        repository = Path(p['pair_cache_dir']) / p['pair_id'] / 'search_feedback'
+        repository.mkdir(parents=True, exist_ok=True)
+        path = repository / (key + '.json')
+        with path.with_suffix('.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not path.exists():
+                save(path, {'binding': binding, 'gpu_id': p['feedback_gpu_id'], 'measurement': observed})
+            raw = path.read_bytes()
+        result = json.loads(raw)
+        if result['binding'] != binding:
+            raise ValueError('Shared optimizer feedback binding changed')
+        save(self.directory / (kind + '_feedback.json'), {
+            'binding': binding, 'observed': observed, 'observed_gpu_id': p['feedback_gpu_id'],
+            'shared_path': str(path), 'shared_sha256': hashlib.sha256(raw).hexdigest(),
+        })
+        return result['measurement']
 
     @contextmanager
     def scope(self, component):

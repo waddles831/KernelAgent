@@ -191,6 +191,7 @@ class MemoryBridge:
         worker_id: int | None = None,
         candidate_source: str = "",
         local_attempts: list[dict] | None = None,
+        require_paired_source_gain: bool = False,
     ) -> str:
         if not self.enabled or self.store is None:
             return ""
@@ -201,13 +202,16 @@ class MemoryBridge:
             self.task_features['experience_conditions']=conditions(self.task_features,performance_state,candidate_source)
         semantic = (self.config.extra.get('semantic_selection_protocol', 'off') != 'off'
                     and self.config.retrieval_policy == 'normal')
+        from kernel_memory.source_context import ADAPTATION_PROTOCOLS, GUARDED_ADAPTATION_VERSION
+        source_context_protocol = self.config.extra.get('source_context_protocol')
+        mechanism_first = source_context_protocol in ADAPTATION_PROTOCOLS
         items, stats = retrieve_measured(
             self.store,
             compatibility=self.compatibility,
             task_features=self.task_features,
             bottleneck_category=bottleneck_category,
             current_task_id=self.task_id,
-            max_items=8 if semantic else self.config.max_items,
+            max_items=(6 if mechanism_first else 8) if semantic else self.config.max_items,
             include_failures=self.config.include_failures,
             allow_foreign_compat=self.config.allow_foreign_compat,
             phase=self.phase,
@@ -216,13 +220,17 @@ class MemoryBridge:
             query_nonce=f"{self.phase}:{round_num}:{worker_id}",
             semantic_pool=semantic,
             semantic_pool_protocol=self.config.extra.get('semantic_pool_protocol', 'score-prefix-v1'),
+            prefer_distinct_sources=mechanism_first,
             prior_task_ids=self.prior_task_ids,
+            require_paired_source_gain=require_paired_source_gain,
         )
         if (self.config.extra.get('distillation_protocol', 'off') != 'off'
                 and self.config.extra.get('hypothesis_delivery', True) and items):
             from kernel_memory.online_distillation import attach_hypotheses
             attach_hypotheses(self.store, items, self.task_id, prior_task_ids=self.prior_task_ids,
-                              control=self.config.extra.get('hypothesis_control', 'linked'))
+                              control=self.config.extra.get('hypothesis_control', 'linked'),
+                              include_target_boundaries=mechanism_first,
+                              require_matched_target_edits=source_context_protocol == GUARDED_ADAPTATION_VERSION)
         if semantic and items:
             import os
             from kernel_memory.distillation import digest
@@ -232,9 +240,16 @@ class MemoryBridge:
                                 candidate_source=candidate_source,
                                 metrics=(performance_state or {}).get('metrics', {}))
             target['compatibility'] = self.compatibility
+            if mechanism_first:
+                target['mechanism_first'] = True
+                from kernel_memory.local_feedback import ordinary_feedback_for
+                target['ordinary_attempts'] = ordinary_feedback_for(local_attempts or [])
+            if source_context_protocol == GUARDED_ADAPTATION_VERSION:
+                target['transfer_guard'] = True
             evidence_protocol = self.config.extra.get('proposal_evidence_protocol', 'off')
+            from kernel_memory.source_context import PROTOCOLS
             if evidence_protocol != 'off':
-                if evidence_protocol != 'parent-relative-v1' or self.config.extra.get('source_context_protocol') != 'complete-selected-v1':
+                if evidence_protocol != 'parent-relative-v1' or self.config.extra.get('source_context_protocol') not in PROTOCOLS:
                     raise ValueError('Invalid parent-relative evidence configuration')
                 from kernel_memory.parent_relative import parent_for
                 target['parent_relative_evidence'] = parent_for(candidate_source, self.config.namespace_id, self.task_id)
@@ -264,7 +279,8 @@ class MemoryBridge:
                 retry_policy=self.semantic_options.get('semantic_request_retry_policy') or 'per-attempt-v1',
                 **({k: self.config.extra[k] for k in ('control_path', 'control_sha256')} if self.config.extra.get('control_path') else {}),
                 phase='memory_selection_facts_v2' if selection_protocol in ('semantic-applicability-v2','semantic-applicability-v3','semantic-applicability-v4','semantic-applicability-v5') else 'memory_selection'),
-                artifact, max_items=self.config.max_items)
+                artifact, max_items=1 if require_paired_source_gain else self.config.max_items,
+                **({'literal_trial': True} if require_paired_source_gain else {}))
             if decision['status'] == 'call_failed':
                 raise RuntimeError('Semantic selection call failed; retained for inspection')
             by_id = {item['source_id']: item for item in items}
@@ -277,14 +293,14 @@ class MemoryBridge:
                                           'artifact': str(artifact), 'selected_ids': chosen}
         source_context_protocol = self.config.extra.get('source_context_protocol', 'off')
         if source_context_protocol != 'off':
-            if source_context_protocol != 'complete-selected-v1' or not semantic or self.config.extra.get('semantic_selection_protocol') != 'semantic-applicability-v5':
+            from kernel_memory.source_context import PROTOCOLS, render
+            if source_context_protocol not in PROTOCOLS or not semantic or self.config.extra.get('semantic_selection_protocol') != 'semantic-applicability-v5':
                 raise ValueError('Invalid complete selected source delivery configuration')
-            from kernel_memory.source_context import render
             from kernel_memory.distillation import digest
             import json
             input_record = {'protocol': source_context_protocol, 'memory_namespace_id': self.config.namespace_id,
                             'target_task_id': self.task_id, 'items': items, 'budget_chars': self.config.prompt_budget_chars}
-            context, delivery = render(items, self.config.prompt_budget_chars)
+            context, delivery = render(items, self.config.prompt_budget_chars, protocol=source_context_protocol)
             artifact = run_root / 'source_contexts' / digest(input_record)
             artifact.mkdir(parents=True, exist_ok=True)
             outputs = {'input.json': json.dumps(input_record, ensure_ascii=False, sort_keys=True, allow_nan=False),

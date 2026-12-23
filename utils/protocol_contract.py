@@ -12,6 +12,13 @@ PREFIX_KEYS=('memory_protocol','evaluation_protocol','invocation_protocol','llm_
 
 def prefix_identity(config):
     value = {key:config.get(key) if isinstance(config,dict) else getattr(config,key) for key in PREFIX_KEYS}
+    # Historical records have no marker and cannot provide a memory-on prefix
+    # for the optimization-only runtime. New public configs save it here.
+    if value['memory_mode'] in ('continual', 'frozen'):
+        scope = ((config.get('effective_protocols') or {}).get('cross_task_memory_scope')
+                 if isinstance(config, dict) else 'optimization-only')
+        if scope is not None:
+            value['cross_task_memory_scope'] = scope
     # Omit defaults to preserve frozen historical prefix identities.
     for key, default in (('generation_selection_protocol', 'legacy'), ('memory_initial_source_protocol', 'off'), ('memory_generation_anchor_protocol', 'off')):
         selected = config.get(key, default) if isinstance(config, dict) else getattr(config, key, default)
@@ -32,6 +39,10 @@ def prefix_identity(config):
     opt_pair = config.get('optimization_pair_protocol', 'off') if isinstance(config, dict) else getattr(config, 'optimization_pair_protocol', 'off')
     if opt_pair != 'off':
         value['optimization_pair_protocol'] = opt_pair
+    feedback = (config.get('common_start_feedback_protocol', 'off') if isinstance(config, dict)
+                else getattr(config, 'common_start_feedback_protocol', 'off'))
+    if feedback != 'off':
+        value['common_start_feedback_protocol'] = feedback
     compiler = config.get('compiler_cache_protocol', 'legacy') if isinstance(config, dict) else getattr(config, 'compiler_cache_protocol', 'legacy')
     if compiler != 'legacy':
         value['compiler_cache_protocol'] = compiler
@@ -48,6 +59,19 @@ def prefix_identity(config):
     # Preserve historical identity for off; new treatment cannot reuse old prefixes.
     if distillation != 'off':
         value['memory_distillation_protocol'] = distillation
+    executable_rules = config.get('memory_verified_rules', False) if isinstance(config, dict) else getattr(config, 'memory_verified_rules', False)
+    if executable_rules:
+        from kernel_memory.verified_rules import PROTOCOL
+        value['memory_verified_rules'] = PROTOCOL
+    adoption = (config.get('memory_verified_adoption_protocol') if isinstance(config, dict)
+                else getattr(config, 'memory_verified_adoption_protocol', None))
+    if adoption is not None:
+        value['memory_verified_adoption_protocol'] = adoption
+    baseline = config.get('memory_verified_baseline') if isinstance(config, dict) else getattr(config, 'memory_verified_baseline', None)
+    if isinstance(baseline, list):
+        value['memory_verified_baseline_sha256s'] = [snapshot['sha256'] for snapshot in baseline]
+    elif baseline:
+        value['memory_verified_baseline_sha256'] = baseline['sha256']
     selection = config.get('memory_semantic_selection_protocol', 'off') if isinstance(config, dict) else getattr(config, 'memory_semantic_selection_protocol', 'off')
     if selection != 'off':
         value['memory_semantic_selection_protocol'] = selection

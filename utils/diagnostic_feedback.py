@@ -3,6 +3,16 @@ import hashlib
 import re
 
 
+def verifier_feedback(text: str) -> str:
+    """Keep verifier coordinates and errors while removing local clock and path data."""
+    text = re.sub(r'^(VERIFY: trial [1-9][0-9]* \w+) [0-9]+\.[0-9]{6}(?=\r?$)',
+                  r'\1', text, flags=re.MULTILINE)
+    return re.sub(
+        r'^([ \t]*)/[^:\r\n]*/(?=[^/:\r\n]+\.py:\d+:\d+: (?:error|warning|note|remark):)',
+        r'\1', text, flags=re.MULTILINE,
+    )
+
+
 def bounded_diagnostic(text,limit=12000):
     if not isinstance(text,str) or len(text)<=limit:return text
     if limit<1024:raise ValueError('Diagnostic limit must allow useful error context')

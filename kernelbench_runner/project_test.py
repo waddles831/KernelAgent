@@ -224,6 +224,12 @@ def build_kernelagent_test_source(
         if protocol=='semantic-v3':
             from .semantic_v3 import RULES as V3_RULES
             template=template.replace("kernelbench_runner.semantic_contract", "kernelbench_runner.semantic_v3").replace("semantic-v2", "semantic-v3")
+            template = template.replace('import sys\n', 'import sys\nimport time\n', 1)
+            template = template.replace(
+                '        r=validate_case(',
+                "        print(f'VERIFY: trial {{trial + 1}} {{case}} {{time.monotonic():.6f}}', flush=True)\n"
+                "        r=validate_case(",
+            )
         if invocation=='explicit-state-v1':
             template=template.replace('candidate=bind_kernel_to_model(kernel_function,model)',"candidate=bind_kernel_to_model(kernel_function,model,invocation_protocol='explicit-state-v1')")
             template=template.replace('    from kernel import kernel_function',"    from kernelbench_runner.invocation import validate_source\n    validate_source(Path('kernel.py').read_text())\n    from kernel import kernel_function")
@@ -277,7 +283,9 @@ def run_contract_test(
             timeout=timeout_s,
             env=os.environ.copy(),
         )
-    except subprocess.TimeoutExpired:
-        return False, f"contract test timed out after {timeout_s}s"
+    except subprocess.TimeoutExpired as exc:
+        partial = "\n".join(output.decode(errors="replace") if isinstance(output, bytes) else output
+                            for output in (exc.stdout, exc.stderr) if output)
+        return False, f"contract test timed out after {timeout_s}s\n{partial}".rstrip()
     output = (result.stdout or "") + (result.stderr or "")
     return result.returncode == 0, output.strip()

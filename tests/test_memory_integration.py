@@ -337,7 +337,7 @@ def test_blocked_fold_snapshot_and_heldout_isolation(tmp_path, monkeypatch):
     assert store.read_task_results() == []
     from scripts.monitor_l1_run import audit
     monitoring = dict(task_ids=config.task_ids, memory_mode='continual',
-                      memory_dir=config.memory_dir, memory_folds=config.memory_folds,
+                      output_root=str(run.parent), experiment_name=run.name, memory_folds=config.memory_folds,
                       memory_held_out_ids=config.memory_held_out_ids, optimize=False)
     record = {'task_id': 56, 'metadata': {'memory': {'mode': 'continual'}},
               'evaluation_status': 'incorrect'}

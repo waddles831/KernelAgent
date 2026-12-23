@@ -114,10 +114,24 @@ class Benchmark:
         self.lock_manager = BenchmarkLockManager(benchmark_lock, worker_id, logger)
         # Runner-configured do_bench windows must match final evaluation.
         # Standalone callers without the runner environment retain defaults.
-        self.warmup = int(os.environ.get('KERNELAGENT_BENCHMARK_WARMUP_MS', warmup))
-        self.repeat = int(os.environ.get('KERNELAGENT_BENCHMARK_REP_MS', repeat))
-        if not self.warmup > 0 or not self.repeat > 0:
+        window_names = ('KERNELAGENT_BENCHMARK_WARMUP_MS', 'KERNELAGENT_BENCHMARK_REP_MS')
+        runner_windows = [os.environ.get(name) for name in window_names]
+        if any(value is not None for value in runner_windows):
+            if any(value is None for value in runner_windows):
+                raise ValueError('Both runner benchmark millisecond windows are required')
+            # Runner windows are durations, never CUDA-event iteration counts.
+            # This also keeps reference timing consistent with candidate/final timing.
+            self.warmup, self.repeat = map(float, runner_windows)
+            timing_method = 'do_bench'
+        else:
+            self.warmup, self.repeat = warmup, repeat
+        import math
+        if not all(math.isfinite(value) and value > 0 for value in (self.warmup,self.repeat)):
             raise ValueError('Benchmark windows must be positive')
+        if timing_method != 'do_bench':
+            if any(int(value) != value for value in (self.warmup,self.repeat)):
+                raise ValueError('Iteration-based benchmark counts must be integers')
+            self.warmup, self.repeat = int(self.warmup), int(self.repeat)
         self.timing_method = timing_method
 
     def benchmark_kernel(

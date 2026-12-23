@@ -98,3 +98,65 @@ def test_optimization_output_format_preserves_current_adoption_requirement():
     exposed=pm.render_kernel_optimization_prompt(**args,experience_context=instructions(['current']))
     assert 'Exception: include exactly one MEMORY_DECISION_JSON' not in baseline
     assert 'Exception: include exactly one MEMORY_DECISION_JSON' in exposed.split('## OUTPUT FORMAT')[1]
+
+
+def test_literal_edit_binds_source_timing_and_target_parent():
+    from kernel_memory.adoption import execute_proposal
+    from kernel_memory.parent_relative import parent_for
+
+    source = 'def kernel_function(x):\n    return x + 0\n'
+    parent = parent_for(source, 'own', 54)
+    evidence = {k: v for k, v in parent.items() if k != 'lines'}
+    evidence.update(retained=[], changes=[
+        {'start_line': 2, 'end_line': 2, 'parent_sha256': parent['sha256'],
+         'quote': '    return x + 0\n', 'replacement': '    return x\n', 'reason': 'Omit the addition'},
+    ])
+    requested = delivery(['s'])
+    requested['memory_namespace_id'] = 'own'
+    timing = {'parent_sha256': 'source_before', 'candidate_sha256': 'source_after',
+              'candidate_over_parent': [0.9, 0.91]}
+    requested['retrieved'][0].update(
+        experience={'role': 'implementation_case', 'parent_sha256': 'source_before',
+                    'candidate_sha256': 'source_after', 'paired_source_timing': timing},
+        semantic_adaptation_proposal={'source_id': 's', 'decision': 'adapt', 'parent_relative_evidence': evidence})
+    candidate, record = execute_proposal(requested, source, 1)
+    assert candidate == 'def kernel_function(x):\n    return x\n'
+    assert record['status'] == 'executed_edit' and record['decision'] is None
+    assert record['proposal_execution']['candidate_sha256'] == hashlib.sha256(candidate.encode()).hexdigest()
+    with pytest.raises(ValueError, match='stale parent'):
+        execute_proposal(requested, source.replace('+ 0', '+ 1'), 1)
+    timing['candidate_sha256'] = 'unrelated'
+    with pytest.raises(ValueError, match='measured source'):
+        execute_proposal(requested, source, 1)
+
+
+def test_literal_ranking_prefers_the_measured_isolated_move():
+    from kernel_memory.adoption import rank_literal_proposals
+    from kernel_memory.parent_relative import parent_for
+
+    code = 'def kernel_function(x):\n    BLOCK_N = 128\n    return x\n'
+    parent = parent_for(code, 'own', 54)
+    decisions = [
+        {'source_id': source, 'decision': 'adapt', 'parent_relative_evidence': {'changes': [
+            {'start_line': 2, 'end_line': 2, 'quote': '    BLOCK_N = 128\n',
+             'parent_sha256': parent['sha256'], 'replacement': '    BLOCK_N = 64\n'},
+        ]}} for source in ('bundled', 'isolated', 'other_operator')
+    ]
+    candidates = [
+        {'source_id': source, 'experience': {
+            'role': 'implementation_case', 'conditions': {'ops': [op]},
+            'parent_sha256': 'before', 'candidate_sha256': 'after',
+            'paired_source_timing': {'parent_sha256': 'before', 'candidate_sha256': 'after',
+                                     'candidate_over_parent': [0.9, 0.9]},
+            'transformation': {'kind': kind, 'parameter_updates': {'before': {'BLOCK_N': 128},
+                                                                    'after': {'BLOCK_N': 64}}},
+        }} for source, op, kind in (
+            ('bundled', 'matmul', 'source_rewrite'),
+            ('isolated', 'matmul', 'tile_configuration'),
+            ('other_operator', 'conv', 'tile_configuration'),
+        )
+    ]
+    packet = {'target': {'candidate_source': code, 'parent_relative_evidence': parent,
+                         'task_features': {'experience_conditions': {'ops': ['matmul']}}},
+              'candidates': candidates}
+    assert rank_literal_proposals(packet, decisions) == ['isolated', 'bundled']

@@ -47,6 +47,22 @@ def test_signed_state_is_restored_and_probability_domain_untouched():
     assert cases==['factory']*5
 
 
+def test_probability_factory_does_not_trigger_signed_input_probe():
+    source = """
+class Model:
+    def forward(self, predictions, targets):
+        return F.kl_div(torch.log(predictions), targets)
+
+def get_inputs():
+    return [torch.rand(4, 16).softmax(-1), torch.rand(4, 16).softmax(-1)]
+"""
+    assert 'softmax' not in v3.operators(source)
+    assert v3.cases_for(source, torch.nn.Identity(), 5) == ['factory'] * 5
+    assert v3.cases_for(
+        'def forward(x): return torch.softmax(x, dim=-1)', torch.nn.Identity(), 5
+    )[1] == 'finite_signed_input'
+
+
 def test_shared_test_uses_v3_and_rejects_too_few_trials():
     from kernelbench_runner.project_test import build_kernelagent_test_source
     from kernelbench_runner.config import RunnerConfig

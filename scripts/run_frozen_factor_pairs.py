@@ -34,7 +34,7 @@ def run(batch):
                               (variant['candidate'],variant['candidate_sha256']),
                               (manifest['problem'],manifest['problem_sha256'])]:
             if sha(path)!=expected:raise RuntimeError('Frozen source changed')
-        write(batch/'phase.json',{'utc':utc(),'phase':'waiting_for_idle_gpu3',**entry})
+        write(batch/'phase.json',{'utc':utc(),'phase':'waiting_for_assigned_gpu','gpu_id':manifest['gpu_id'],**entry})
         wait_for_idle(manifest['gpu_id'],manifest.get('idle_timeout_s',86400),
                       confirmations=manifest.get('idle_confirmations',4))
         output=batch/'measurements'/entry['variant']/f'block_{entry["block"]:02d}.json'

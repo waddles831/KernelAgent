@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from kernelbench_runner.adapter import wrap_kernel_as_modelnew
 from kernelbench_runner.completion import completed_evaluation
-from kernelbench_runner.config import RunnerConfig
+from kernelbench_runner.config import COMMON_START_OPTIMIZER_ADOPTION, RunnerConfig
 from kernelbench_runner.fairness import PRECISION_INSTRUCTION, validate_fp32_source
 from kernelbench_runner.project_test import build_kernelagent_test_from_path
 from kernel_memory.initial_source_plan import build_plan, VERSION
@@ -229,16 +229,21 @@ def audit(directory, config, problem, *, store=None):
                 elif complete or slot['status'] not in ('planned', 'requesting'):
                     raise ValueError('Missing model request evidence')
             seed = slot.get('seed_source')
-            if seed and (directory / f'seed_{index}.py').exists():
-                seed_path = directory / f'seed_{index}.py'
+            seed_path = directory / f'seed_{index}.py'
+            repair_empty = (config.memory_verified_adoption_protocol == COMMON_START_OPTIMIZER_ADOPTION
+                            and slot['refinement_budget'] and slot.get('generation') is not None)
+            if seed_path.exists() and (seed or repair_empty):
+                seed = seed or ''
                 expected_seeds.add(seed_path.resolve())
                 check(bind(seed_path).decode() == seed and slot['seed_sha256'] == sha(seed), 'Saved seed/hash mismatch')
-            elif complete and seed:
+            elif complete and (seed or repair_empty):
                 raise ValueError('Completed slot omitted saved seed')
             if complete:
-                check(slot['status'] in ('malformed_response', 'target_verification_failed', 'target_measurement_failed', 'passed'), 'Incomplete slot hidden in completed batch')
+                check(slot['status'] in ('malformed_response', 'target_verification_failed',
+                                         'target_verification_timeout', 'target_measurement_failed', 'passed'),
+                      'Incomplete slot hidden in completed batch')
             verification = slot.get('verification')
-            if complete and seed:
+            if complete and seed_path.exists():
                 check(isinstance(verification, dict), 'Completed candidate omitted verification evidence')
             passes_path = folder / 'verification/verification_passes.json'
             observations = read(passes_path) if passes_path.exists() else []
@@ -272,7 +277,7 @@ def audit(directory, config, problem, *, store=None):
                     check(bind(folder / 'verification/kernel.py').decode() == final, 'Verified kernel file changed')
                 else:
                     malformed = VerificationWorker._validate_kernel_candidate(None, seed)
-                    check(malformed and not refinements and verification['success'] is False
+                    check(malformed and (not refinements or repair_empty) and verification['success'] is False
                           and 'Malformed LLM kernel response' in verification['error'],
                           'Verification was skipped without a structural rejection')
                 if verification['success']:
@@ -280,7 +285,14 @@ def audit(directory, config, problem, *, store=None):
                           and observations[-1]['success'] is True
                           and observations[-1]['candidate_sha256'] == sha(final), 'Verification success lacks final-code observation')
                 elif complete:
-                    check(slot['status'] == 'target_verification_failed', 'Failed verification promoted')
+                    timed_out = verification.get('candidate_timeout', False)
+                    check(slot['status'] == ('target_verification_timeout' if timed_out else 'target_verification_failed'),
+                          'Failed verification promoted')
+                    if timed_out:
+                        from utils.owned_subprocess import verify as verify_cleanup
+                        check(observations and observations[-1].get('timed_out') is True,
+                              'Timeout lacks verification observation')
+                        verify_cleanup(observations[-1]['owned_cleanup'])
             process_path = folder / 'measurement/process.json'
             if process_path.exists():
                 expected_measures.add(process_path.resolve())

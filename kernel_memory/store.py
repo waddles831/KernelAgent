@@ -104,9 +104,13 @@ class MemoryConfig:
                 or self.normalized_mode() != 'continual'):
             raise ValueError('Shuffled hypotheses require active owned automatic distillation/delivery')
         evidence = self.extra.get('proposal_evidence_protocol', 'off')
+        from kernel_memory.source_context import PROTOCOLS
+        source_context = self.extra.get('source_context_protocol', 'off')
+        if source_context not in ('off', *PROTOCOLS):
+            raise ValueError('Unknown source context protocol')
         if evidence not in ('off', 'parent-relative-v1'):
             raise ValueError('Unknown proposal evidence protocol')
-        if evidence != 'off' and (self.extra.get('source_context_protocol') != 'complete-selected-v1'
+        if evidence != 'off' and (source_context not in PROTOCOLS
                 or self.extra.get('semantic_selection_protocol') != 'semantic-applicability-v5'
                 or self.protocol != 'quality-v5' or self.normalized_mode() != 'continual'
                 or self.retrieval_policy != 'normal'

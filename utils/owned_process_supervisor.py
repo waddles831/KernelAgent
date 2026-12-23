@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -16,11 +17,14 @@ VERSION = 'owned-subreaper-v1'
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--cleanup-timeout-s', type=float, default=2)
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
         raise ValueError('Missing owned command')
+    if not math.isfinite(args.cleanup_timeout_s) or args.cleanup_timeout_s <= 0:
+        parser.error('--cleanup-timeout-s must be finite and positive')
     # Reparent double-forked/new-session compiler children to this dedicated
     # supervisor, never to the long-lived experiment/agent process.
     libc = ctypes.CDLL(None, use_errno=True)
@@ -41,14 +45,21 @@ def main():
     finally:
         # Subreaping keeps descendants attributable even after the root exits.
         # Refresh before each pass; identity checks prevent recycled PID kills.
-        deadline = time.monotonic() + 2
+        start = time.monotonic()
+        kill_after = start + min(1, args.cleanup_timeout_s / 2)
+        deadline = start + args.cleanup_timeout_s
+        signaled = {signal.SIGTERM: {}, signal.SIGKILL: {}}
         while True:
             owned = snapshot_descendants(os.getpid())
             if not owned:
                 break
-            sig = signal.SIGTERM if time.monotonic() < deadline - 1 else signal.SIGKILL
-            report['signals'].append({'signal': int(sig), 'identities': owned})
-            signal_snapshot(owned, sig)
+            sig = signal.SIGTERM if time.monotonic() < kill_after else signal.SIGKILL
+            pending = {pid: identity for pid, identity in owned.items()
+                       if signaled[sig].get(pid) != identity}
+            if pending:
+                report['signals'].append({'signal': int(sig), 'identities': pending})
+                signal_snapshot(pending, sig)
+                signaled[sig].update(pending)
             if process is not None:
                 process.poll()
             while True:

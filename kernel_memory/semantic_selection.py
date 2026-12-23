@@ -15,7 +15,8 @@ FACT_PROTOCOLS = ('semantic-applicability-v2', *BOUNDED_PROTOCOLS)
 
 def target_catalog(target):
     from kernel_memory.fact_distillation import leaves
-    visible = {k: v for k, v in target.items() if k not in ('problem_source', 'candidate_source', 'parent_relative_evidence')}
+    visible = {k: v for k, v in target.items() if k not in (
+        'problem_source', 'candidate_source', 'parent_relative_evidence', 'transfer_guard')}
     return [{'fact_id': f'T{index:04d}', 'path': path, 'value': value}
             for index, (path, value) in enumerate(leaves(visible))]
 
@@ -26,10 +27,15 @@ def target_for(features, *, task_id, phase, candidate_source='', metrics=None):
     if hashlib.sha256(source.encode()).hexdigest() != features.get('source_sha256'):
         raise ValueError('semantic target problem source changed')
     from kernel_memory.code_structure import loop_structure
-    return {'task_id': task_id, 'phase': phase, 'task_features': features,
-            'problem_source': source, 'candidate_source': candidate_source,
-            'loop_structure':loop_structure(candidate_source),
-            'metrics': metrics or {}}
+    from kernel_memory.semantics import source_facts
+    target = {'task_id': task_id, 'phase': phase, 'task_features': features,
+              'problem_source': source, 'candidate_source': candidate_source,
+              'loop_structure':loop_structure(candidate_source),
+              'metrics': metrics or {}}
+    strides = source_facts(candidate_source).get('dot_load_strides')
+    if strides:
+        target['dot_load_strides'] = strides
+    return target
 
 
 def packet_for(items, target, *, namespace_id, task_id, protocol=VERSION, prior_task_ids=None):
@@ -58,6 +64,8 @@ def packet_for(items, target, *, namespace_id, task_id, protocol=VERSION, prior_
             candidate['source_implementation'] = copy.deepcopy(item.get('source_implementation') or {'status':'not_provided'})
         if item.get('candidate_pool_role'):
             candidate['candidate_pool_role'] = item['candidate_pool_role']
+        if item.get('prior_target_boundary'):
+            candidate['prior_target_boundary'] = item['prior_target_boundary']
         if item.get('hypothesis_code_binding'):
             candidate['hypothesis_code_binding'] = copy.deepcopy(item['hypothesis_code_binding'])
         hypotheses = item.get('distilled_hypotheses') or []
@@ -119,12 +127,55 @@ def verify_source_implementations(packet):
                 raise ValueError('Complete source implementation mismatch')
 
 
+def _compact_source_evidence(candidates):
+    from kernel_memory.semantics import focused_code
+
+    for candidate in candidates:
+        implementation = candidate.get('source_implementation')
+        if implementation and implementation.get('status') == 'complete':
+            implementation['source_excerpt'] = focused_code(implementation.pop('source'), limit=2400)
+            implementation['status'] = 'verified_source_excerpt'
+        experience = candidate.get('experience')
+        if experience:
+            # Preserve conditions, actual changes, observed outcomes and
+            # hashes. Avoid repeating raw adoption and execution records.
+            for key in ('execution_evidence', 'adoption', 'proposal'):
+                experience.pop(key, None)
+        for hypothesis in candidate['distilled_hypotheses']:
+            hypothesis.pop('later_target_observations', None)
+            hypothesis.pop('omitted_target_observations', None)
+            content = hypothesis.get('content') or {}
+            hypothesis['content'] = {key: content[key] for key in (
+                'mechanism', 'transformation', 'preconditions', 'failure_boundaries',
+                'unknowns', 'evidence_ids') if key in content}
+
+
 def prompt_for(packet):
     verify_parent_packet(packet)
     display_packet = packet
     parent_guidance = ''
+    parent_shape = ''
     if packet.get('proposal_evidence_protocol') == 'parent-relative-v1':
-        parent_guidance = ('Include parent_relative_evidence in EVERY decision: protocol, namespace_id, task_id, sha256, status copied from target.parent_relative_evidence; retained and changes lists. Each retained span has parent_sha256, start_line, end_line (1-based inclusive), quote (exact full lines including newlines). Each change has the same anchor plus replacement code and reason. Separate retained structure from proposed changes. Adapt with a parent requires a nonidentical code change. With no_parent both lists must be empty; generation is distinct. Reject/unknown may have empty lists. Textual difference does not prove semantic novelty or utility. ')
+        parent_guidance = ('Include parent_relative_evidence in EVERY decision, including reject/unknown. '
+            'Copy protocol, namespace_id, task_id, sha256, status from target.parent_relative_evidence. '
+            'retained and changes are lists. Each retained span and EACH change MUST include '
+            'parent_sha256, start_line, end_line (1-based inclusive), quote (exact full parent lines '
+            'including newlines). A change additionally requires replacement code and reason. '
+            'Use the smallest meaningful changed span; do not re-emit an entire kernel when a few '
+            'lines suffice. The replacement is only that span, preserving surrounding code and indentation. '
+            'Separate retained structure from changes. Adapt with a parent requires a real code-token '
+            'change; whitespace/comments alone are a no-op. Do not invent a change just to pass: '
+            'reject/unknown with empty lists is valid. With no_parent both lists must be empty. '
+            'Textual differences do not prove semantic novelty or utility. ')
+        parent = packet['target']['parent_relative_evidence']
+        parent_shape = ',"parent_relative_evidence":' + json.dumps({
+            **{k:parent[k] for k in ('protocol','namespace_id','task_id','sha256','status')},
+            'retained': [],
+            'changes': [] if parent['status']=='no_parent' else [{
+                'parent_sha256':parent['sha256'], 'start_line':'1-based integer',
+                'end_line':'inclusive integer', 'quote':'EXACT parent lines, including newlines',
+                'replacement':'only the replacement lines', 'reason':'concrete change'}],
+        },ensure_ascii=False)
     source_guidance = ''
     response_key, response_example = 'source_id', 'supplied ID'
     if packet['version'] == SOURCE_VERSION:
@@ -132,6 +183,20 @@ def prompt_for(packet):
         display_packet = copy.deepcopy(packet)
         display_packet.pop('omitted_source_ids', None)
         display_packet['decision_candidate_ids'] = [c['candidate_id'] for c in packet['candidates']]
+        if packet['target'].get('mechanism_first') is True:
+            _compact_source_evidence(display_packet['candidates'])
+            display_target = display_packet['target']
+            display_target.pop('candidate_source', None)
+            parent = display_target.pop('parent_relative_evidence')
+            display_target['numbered_parent_lines'] = dict(enumerate(parent['lines'], start=1))
+            parent_guidance = (
+                'For adapt, supply changes to the numbered parent lines as exact inclusive '
+                'line ranges plus replacement code (include indentation and final newline) '
+                'and reason. Use the smallest span needed to test one mechanism. '
+                'The runtime binds the line ranges to the immutable parent. '
+                'For reject or unknown, omit changes. Cite earlier ordinary attempts '
+                'when relevant and avoid repeating an already failed edit. ')
+            parent_shape = ',"changes":[{"start_line":1,"end_line":1,"replacement":"code\\n","reason":"why"}]'
         response_key, response_example = 'candidate_id', 'C000'
         source_guidance = (
             'Return exactly one decision for EACH AND ONLY decision_candidate_ids. '
@@ -144,6 +209,27 @@ def prompt_for(packet):
             'If the available code cannot establish an axis, list it as unresolved '
             'instead of guessing from a tile name. A final source latency relative to '
             'torch.compile cannot rank its target utility against parent-relative changes. '
+        )
+    if packet['target'].get('mechanism_first') is True:
+        source_guidance += (
+            'Bounded source excerpts omit parts of the implementation. Use the measured '
+            'source condition and observed edit; do not infer missing source semantics. '
+            'Prefer a source with a measured edit and matching prerequisites. For adapt, '
+            'cite a measured target metric and a target geometry, tile or loop fact. '
+            'Use those facts to explain the exact target edit direction and tradeoff. '
+            'Consider the opposite direction when occupancy and reuse compete. Treat '
+            'counterexamples as constraints on adaptations and avoid reproducing the '
+            'failed source edit. Change one mechanism at a time where possible. Reject when transfer would require '
+            'replacing target indexing or when no targeted check supports the proposal. '
+        )
+    if packet['target'].get('transfer_guard') is True:
+        source_guidance += (
+            'A counterexample supplies a boundary for checking another measured source. '
+            'Do not propose the opposite direction from a counterexample alone. '
+            'A windowed operator schedule depends on its spatial rank, kernel size, stride, '
+            'dilation, and groups. When these differ, reject transfers of tiles, indexing '
+            'primitives or reduction primitives. Consider geometry-independent edits, such '
+            'as specializing already fixed scalars while keeping the schedule unchanged. '
         )
     loop_guidance = (
         'Where source/target loop syntax is observed, compare iterator expressions '
@@ -196,7 +282,7 @@ def prompt_for(packet):
             '"decision":"adapt|reject|unknown","reason":"brief explanation",'
             '"planned_change":"specific plan or empty","checks":[{"fact_id":"T0000",'
             '"interpretation":"why relevant"}],"unresolved_preconditions":["hard unknowns"],'
-            '"empirical_unknowns":["uncertain benefit or resource effect to test"]}]}\nDATA:\n'
+            '"empirical_unknowns":["uncertain benefit or resource effect to test"]' + parent_shape + '}]}\nDATA:\n'
             + json.dumps(display_packet, ensure_ascii=False, sort_keys=True, allow_nan=False))
     return (
         pool_guidance + loop_guidance +
@@ -220,8 +306,11 @@ def prompt_for(packet):
 
 
 def validate(text, packet):
+    return _validate_rows(json.loads(text).get('decisions'), packet)
+
+
+def _validate_rows(rows, packet, expected=None):
     verify_parent_packet(packet)
-    rows = json.loads(text).get('decisions')
     if packet['version'] == SOURCE_VERSION:
         verify_source_implementations(packet)
         mapping = {c['candidate_id']: c['source_id'] for c in packet['candidates']}
@@ -248,7 +337,7 @@ def validate(text, packet):
                         raise ValueError('unknown target fact ID')
                     fact = facts[check.pop('fact_id')]
                     check.update(path=fact['path'], value=fact['value'])
-    ids = {item['source_id'] for item in packet['candidates']}
+    ids = expected if expected is not None else {item['source_id'] for item in packet['candidates']}
     if not isinstance(rows, list) or len(rows) != len(ids):
         raise ValueError('one decision per semantic candidate required')
     seen = set()
@@ -310,7 +399,130 @@ def validate(text, packet):
     return normalized
 
 
-def select(packet, call, artifact_dir, *, max_items=3, max_prompt_chars=120000):
+def _stencil_geometry(conditions):
+    modules = [module for module in (conditions.get('module_parameters') or {}).values()
+               if isinstance(module, dict) and 'kernel_size' in module and 'stride' in module]
+    inputs = conditions.get('inputs') or []
+    if len(modules) != 1 or not inputs or not isinstance(inputs[0], dict):
+        return {}
+    shape = inputs[0].get('shape')
+    if not isinstance(shape, (list, tuple)):
+        return {}
+    rank = len(shape) - 2
+    if rank not in (1, 2, 3):
+        return {}
+    fields = {'rank': rank}
+    for key in ('kernel_size', 'stride', 'dilation', 'groups'):
+        value = modules[0].get(key)
+        if type(value) is int:
+            fields[key] = value if key == 'groups' else (value,) * rank
+        elif isinstance(value, (list, tuple)) and all(type(n) is int for n in value):
+            fields[key] = tuple(value)
+    return fields
+
+
+def _check_transfer_scope(experience, target, parent, candidate):
+    from kernel_memory.semantics import source_facts
+
+    if experience.get('role') == 'counterexample':
+        raise ValueError('Counterexample is boundary evidence, not a positive adaptation')
+    source_geometry = _stencil_geometry(experience.get('conditions') or {})
+    target_conditions = (target.get('task_features') or {}).get('experience_conditions') or {}
+    target_geometry = _stencil_geometry(target_conditions)
+    mismatches = sorted(key for key in source_geometry.keys() & target_geometry.keys()
+                        if source_geometry[key] != target_geometry[key])
+    if not mismatches:
+        return
+    before, after = source_facts(parent), source_facts(candidate)
+    schedule_primitives = {'arange', 'program_id', 'max_contiguous', 'static_range', 'range',
+                           'dot', 'sum', 'min', 'max', 'reduce', 'associative_scan'}
+    changed = set(before['triton_primitives']) ^ set(after['triton_primitives'])
+    if (changed & schedule_primitives or before['static_constants'] != after['static_constants']
+            or before['program_coordinates'] != after['program_coordinates']):
+        raise ValueError('Windowed schedule transfer crosses observed geometry: ' + ', '.join(mismatches))
+
+
+def _qualified_decisions(text, packet):
+    """Keep independently grounded candidates when another row is malformed."""
+    import ast
+    from collections import defaultdict
+    from math import isfinite
+    from kernel_memory.parent_relative import apply_changes
+
+    rows = json.loads(text).get('decisions')
+    if not isinstance(rows, list):
+        raise ValueError('one decision per semantic candidate required')
+    parent = packet['target']['parent_relative_evidence']
+    # The prompt also exposes current profile metrics under experience conditions.
+    # Accept those citations only when they match the authoritative target profile.
+    metric_alias_prefix = '/task_features/experience_conditions/state_metrics/'
+    metric_aliases = {
+        metric_alias_prefix + name.replace('~', '~0').replace('/', '~1'): value
+        for name, value in (packet['target'].get('metrics') or {}).items()
+        if type(value) in (int, float) and isfinite(value)
+    }
+    by_handle = defaultdict(list)
+    invalid = {}
+    handles = {candidate['candidate_id'] for candidate in packet['candidates']}
+    for index, row in enumerate(rows):
+        handle = row.get('candidate_id') if isinstance(row, dict) else None
+        if not isinstance(handle, str) or handle not in handles:
+            invalid[f'row_{index}'] = 'unknown candidate handle'
+            continue
+        by_handle[handle].append(row)
+
+    decisions = []
+    for candidate in packet['candidates']:
+        handle, sid = candidate['candidate_id'], candidate['source_id']
+        matching = by_handle[handle]
+        if len(matching) != 1:
+            invalid[handle] = 'missing or duplicate candidate decision'
+            continue
+        row = dict(matching[0])
+        try:
+            changes = []
+            for change in row.pop('changes', []):
+                start, end = change['start_line'], change['end_line']
+                if (type(start) is not int or type(end) is not int
+                        or not 1 <= start <= end <= len(parent['lines'])):
+                    raise ValueError('Unavailable parent span')
+                changes.append(dict(change, parent_sha256=parent['sha256'],
+                                    quote=''.join(parent['lines'][start-1:end])))
+            if row.get('decision') != 'adapt' and changes:
+                raise ValueError('Only adaptation decisions may propose changes')
+            if 'parent_relative_evidence' not in row or changes:
+                row['parent_relative_evidence'] = {
+                    **{key: parent[key] for key in ('protocol', 'namespace_id', 'task_id', 'sha256', 'status')},
+                    'retained': [], 'changes': changes}
+            decision, = _validate_rows([row], packet, {sid})
+            if decision['decision'] == 'adapt':
+                patched = apply_changes(parent, decision['parent_relative_evidence']['changes'])
+                ast.parse(patched)
+                if packet['target'].get('transfer_guard') is True:
+                    _check_transfer_scope(candidate.get('experience') or {}, packet['target'],
+                                          packet['target']['candidate_source'], patched)
+                checks = decision['checks']
+                measured = any(
+                    type(check['value']) in (int, float) and isfinite(check['value'])
+                    and (check['path'].startswith('/metrics/')
+                         or check['value'] == metric_aliases.get(check['path']))
+                    for check in checks
+                )
+                structural = any(check['path'].startswith((
+                    '/task_features/runtime/', '/task_features/experience_conditions/inputs/',
+                    '/task_features/experience_conditions/tile_values/',
+                    '/task_features/experience_conditions/tile_variables/',
+                    '/dot_load_strides/',
+                    '/loop_structure/loops/')) for check in checks)
+                if not (measured and structural):
+                    raise ValueError('Adapt requires a measured metric and a target structure check')
+            decisions.append(decision)
+        except (AttributeError, KeyError, SyntaxError, TypeError, ValueError) as exc:
+            invalid[handle] = str(exc)
+    return decisions, invalid
+
+
+def select(packet, call, artifact_dir, *, max_items=3, max_prompt_chars=120000, literal_trial=False):
     path = Path(artifact_dir)
     prompt = prompt_for(packet)
     identity = digest(packet)
@@ -353,10 +565,21 @@ def select(packet, call, artifact_dir, *, max_items=3, max_prompt_chars=120000):
             (path / 'result.json').write_text(json.dumps(saved, indent=2))
             raise
     try:
-        saved.update(decisions=validate(text, packet), status='decisions_proposed')
+        if packet['target'].get('mechanism_first') is True:
+            decisions, invalid = _qualified_decisions(text, packet)
+            saved.update(decisions=decisions, invalid_candidates=invalid,
+                         status='decisions_proposed' if decisions else 'invalid_response')
+        else:
+            saved.update(decisions=validate(text, packet), status='decisions_proposed')
     except (ValueError, TypeError, AttributeError) as exc:
         saved.update(decisions=[], status='invalid_response', validation_error=str(exc))
     saved['scope'] = 'Model applicability proposal, not verified transfer or causal evidence'
+    if literal_trial:
+        from kernel_memory.adoption import rank_literal_proposals
+        selected = rank_literal_proposals(packet, saved['decisions'])[:max_items]
+        saved['literal_selected_source_ids'] = selected
+        (path / 'result.json').write_text(json.dumps(saved, ensure_ascii=False, indent=2))
+        return selected, saved
     (path / 'result.json').write_text(json.dumps(saved, ensure_ascii=False, indent=2))
     selected = [row['source_id'] for row in saved['decisions'] if row['decision'] == 'adapt']
     if packet['version'] in FACT_PROTOCOLS:

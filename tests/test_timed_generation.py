@@ -68,6 +68,18 @@ def test_malformed_seed_keeps_index_and_no_replacement(tmp_path):
     assert a['generate'].call_count == 3
 
 
+def test_common_start_can_repair_an_empty_seed_within_its_original_slot(tmp_path):
+    a = adapters()
+    a['generate'].side_effect = lambda i: {'source': None, 'raw': ''}
+    a['verify'].side_effect = lambda i, source, budget: {'success': True, 'source': CODE}
+    out = tmp_path / 'out'
+    result = execute(build_plan(None, 3), out, search_budget=2, repair_malformed=True, **a)
+    assert result['success']
+    assert [call.args for call in a['verify'].call_args_list] == [(i, '', 1) for i in range(3)]
+    assert all((out / f'seed_{i}.py').read_bytes() == b'' for i in range(3))
+    assert a['generate'].call_count == 3
+
+
 def test_source_semantic_failure_consumes_slot_and_never_repairs(tmp_path):
     a = adapters()
     a['verify'].side_effect = lambda i, s, r: {'success': i != 3, 'source': s, 'error': 'rank mismatch'}
@@ -209,10 +221,12 @@ def test_generate_one_explicit_entry_bypasses_router_and_writes_output(tmp_path,
     from kernelbench_runner import generate_one
     from kernelbench_runner import timed_generation
     from Fuser.auto_agent import AutoKernelRouter
-    c = config(tmp_path)
+    c = config(tmp_path, memory_mode='continual', memory_protocol='quality-v5',
+               memory_namespace_id='own', optimize=True)
     path = tmp_path / 'config.json'
     path.write_text(json.dumps(asdict(c)))
-    monkeypatch.setattr(generate_one, '_build_generation_memory', Mock(return_value=(None, None)))
+    monkeypatch.setattr(generate_one, '_build_generation_memory',
+                        Mock(side_effect=AssertionError('Generation cannot read cross-task memory')))
     run = Mock(return_value={'success': True, 'kernel_code': CODE, 'route': 'kernelagent_timed_all'})
     monkeypatch.setattr(timed_generation, 'run', run)
     monkeypatch.setattr(AutoKernelRouter, '__init__', Mock(side_effect=AssertionError('Router forbidden')))
@@ -231,7 +245,8 @@ def test_generate_one_explicit_entry_bypasses_router_and_writes_output(tmp_path,
         generate_one.main()
     assert metadata.read_bytes() == saved
     run.assert_called_once()
-    generate_one._build_generation_memory.assert_called_once()
+    generate_one._build_generation_memory.assert_not_called()
+    assert len(run.call_args.args) == 2
 
 
 def complete_payload(config, problem, candidate):
@@ -316,6 +331,11 @@ def test_concrete_runtime_binds_evaluator_evidence_and_preserves_original_handle
                 __import__('pathlib').Path(self.command[self.command.index('--output') + 1]).write_text(json.dumps(value))
             return 1 if mode == 'nonzero' else 0
     monkeypatch.setattr(timed_generation.subprocess, 'Popen', Process)
+    if b is not None:
+        with pytest.raises(ValueError, match='Initial generation cannot use cross-task memory'):
+            timed_generation.run(args, c, b, None)
+        assert not processes
+        return
     result = timed_generation.run(args, c, b, None)
     state = json.loads((tmp_path / 'timed_generation/result.json').read_text())
     fake_agent.cleanup.assert_called_once()

@@ -249,7 +249,54 @@ def _pairing_payload(args):
             or os.environ.get('KERNELAGENT_LLM_POLICY') != 'phase-v2'
             or os.environ.get('KERNELAGENT_FAIR_COMPARISON') != '1'):
         raise ValueError('Paired optimization environment does not match declared transport/precision')
-    return payload(config, args.task_id)
+    pairing = payload(config, args.task_id)
+    if config.common_start_extra_rounds > 1:
+        pairing["common_start_extra_rounds"] = config.common_start_extra_rounds
+    if config.common_start_feedback_protocol != 'off' and args.common_start:
+        pairing['feedback_protocol'] = config.common_start_feedback_protocol
+        pairing['feedback_gpu_id'] = config.gpu_id
+    if config.common_start_trial_protocol and args.common_start:
+        pairing['trial_protocol'] = config.common_start_trial_protocol
+    return pairing
+
+
+def _bound_generation_verification(args, initial_kernel, test_source):
+    """Bind a passed same-task verification to the optimizer's exact inputs."""
+    path = args.verified_initial_generation
+    if path is None:
+        return None
+    kernel_sha = hashlib.sha256(initial_kernel.encode()).hexdigest()
+    test_sha = hashlib.sha256(test_source.encode()).hexdigest()
+    try:
+        raw = path.read_bytes()
+        result = json.loads(raw)
+        inputs = json.loads(path.with_name('inputs.json').read_bytes())
+        config = inputs['config']
+        selected_index = result['selected_index']
+        if type(selected_index) is not int or selected_index < 0:
+            return None
+        slot = result['slots'][selected_index]
+        selected = slot['candidate_index']
+        passes_path = path.parent / f'slot_{selected}' / 'verification' / 'verification_passes.json'
+        passes_raw = passes_path.read_bytes()
+        if (result['protocol'] != 'timed-all-v1' or result['status'] != 'completed'
+                or result['success'] is not True or slot['status'] != 'passed'
+                or selected != selected_index
+                or slot['verification']['success'] is not True
+                or slot['verification']['source'] != initial_kernel
+                or slot['verification']['verification_test_sha256'] != test_sha
+                or slot['measurement']['qualified'] is not True
+                or inputs['problem_sha256'] != hashlib.sha256(args.problem.read_bytes()).hexdigest()
+                or inputs['test_code'] != test_source or config['random_seed'] != args.seed
+                or config['gpu_id'] != args.gpu_id
+                or not any(isinstance(p, dict) and p.get('status') == 'returned' and p.get('success') is True
+                           and p.get('candidate_sha256') == kernel_sha for p in json.loads(passes_raw))):
+            return None
+    except (OSError, ValueError, IndexError, KeyError, TypeError):
+        return None
+    return {'source': str(path.resolve()), 'result_sha256': hashlib.sha256(raw).hexdigest(),
+            'verification_sha256': hashlib.sha256(passes_raw).hexdigest(),
+            'kernel_sha256': kernel_sha, 'test_sha256': test_sha, 'candidate_index': selected}
 
 
 def main() -> int:
@@ -280,6 +327,10 @@ def main() -> int:
     parser.add_argument("--task-id", type=int, default=-1)
     parser.add_argument("--task-name", default="task")
     parser.add_argument('--pair-config', type=Path, default=None)
+    parser.add_argument('--verified-initial-generation', type=Path)
+    shared = parser.add_mutually_exclusive_group()
+    shared.add_argument('--prepare-common-start', type=Path)
+    shared.add_argument('--common-start', type=Path)
     args = parser.parse_args()
 
     metadata: dict[str, Any] = {
@@ -302,10 +353,47 @@ def main() -> int:
         (args.log_dir/'effective_timeouts.json').write_text(json.dumps(metadata['effective_timeouts'],indent=2)+'\n')
         test_source = build_test_source(args.problem.read_text(), seed=args.seed) if enabled() else build_test_source()
         (args.log_dir / "test.py").write_text(test_source, encoding="utf-8")
+        initial_verification = _bound_generation_verification(args, initial_kernel, test_source) if enabled() else None
+        if initial_verification is not None:
+            metadata['same_task_initial_verification'] = initial_verification
 
         from triton_kernel_agent.opt_manager import OptimizationManager
 
         gpu_name = _detect_gpu_name()
+        common_start = {}
+        ordinary_history = []
+        binding = None
+        if args.prepare_common_start or args.common_start:
+            rounds = 1 if args.prepare_common_start else (pairing_config or {}).get("common_start_extra_rounds", 1)
+            if not enabled() or args.strategy != "greedy" or args.rounds != rounds or not gpu_name:
+                raise ValueError("Shared optimizer start does not match the declared greedy search budget")
+            binding = {
+                "protocol": "common-optimizer-start-v1", "kernel_sha256": hashlib.sha256(initial_kernel.encode()).hexdigest(),
+                "problem_sha256": hashlib.sha256(args.problem.read_bytes()).hexdigest(),
+                "test_sha256": hashlib.sha256(test_source.encode()).hexdigest(),
+                "seed": args.seed, "gpu_name": gpu_name, "model": args.model,
+            }
+            if args.prepare_common_start:
+                if args.memory_config is not None:
+                    raise ValueError("The common optimizer diagnosis must be prepared with empty memory")
+                common_start["prepare_initial_state"] = True
+            else:
+                raw = args.common_start.read_bytes()
+                saved = json.loads(raw)
+                state = saved["initial_state"]
+                latency = state["initial_kernel_ms"]
+                if (saved["binding"] != binding or type(latency) not in (int, float)
+                        or not math.isfinite(latency) or latency <= 0
+                        or not (state["profile"] or {}).get("ncu_metrics")):
+                    raise ValueError("The optimizer's common start does not match this task, source and test")
+                ordinary_history = saved.get("ordinary_optimization_attempts", [])
+                if not isinstance(ordinary_history, list) or len(ordinary_history) > 5:
+                    raise ValueError("Invalid same-task ordinary optimizer history")
+                common_start["prepared_initial_state"] = state
+                metadata["common_start_sha256"] = hashlib.sha256(raw).hexdigest()
+                if pairing_config and pairing_config.get('feedback_protocol'):
+                    pairing_config['feedback_start_sha256'] = metadata['common_start_sha256']
+                    metadata['feedback_protocol'] = pairing_config['feedback_protocol']
         if args.strategy == "beam_search":
             strategy_config: dict[str, Any] = {
                 "num_top_kernels": args.top_kernels,
@@ -335,12 +423,21 @@ def main() -> int:
             memory_config=memory_config,
             **({'pairing_config': pairing_config} if pairing_config else {}),
         )
+        manager.shared_history.extend(ordinary_history)
         result = manager.run_optimization(
             initial_kernel=initial_kernel,
             problem_file=args.problem.resolve(),
             test_code=test_source,
             max_rounds=args.rounds,
+            **({'initial_verification_reused': True} if initial_verification is not None else {}),
+            **common_start,
         )
+        if args.prepare_common_start and result.get("success"):
+            from .resume_prefix import _atomic_json
+            _atomic_json(args.prepare_common_start, _json_safe({
+                "binding": binding, "initial_state": result.pop("prepared_initial_state"),
+            }))
+            metadata["common_start_prepared"] = True
         metadata.update(_json_safe(result))
         best_kernel = result.get("kernel_code")
         metadata.update(optimization_effect(
@@ -372,7 +469,7 @@ def main() -> int:
         json.dumps(_json_safe(metadata), indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    return 0 if metadata.get("optimized") else 1
+    return 0 if metadata.get("optimized") or metadata.get("common_start_prepared") else 1
 
 
 if __name__ == "__main__":

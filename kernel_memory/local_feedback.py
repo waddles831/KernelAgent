@@ -75,3 +75,22 @@ def feedback_for(attempts, *, task_id, namespace_id):
         records.pop(0)
         result['omitted_count'] += 1
     return result
+
+
+def ordinary_feedback_for(attempts):
+    """Provide the selector with the same task-local history both branches see."""
+    from triton_kernel_agent.opt_worker_component.orchestrator.source_feedback import source_feedback
+
+    records = []
+    for attempt in attempts[-5:]:
+        if ((attempt.get('memory_decision') or {}).get('exposure') or {}).get('delivered_source_ids'):
+            continue
+        records.append({
+            'round': attempt.get('round_num'),
+            'passed_verification': attempt.get('passed_verification'),
+            'failure_stage': attempt.get('failure_stage'),
+            'before_ms': attempt.get('time_before_ms'),
+            'after_ms': attempt.get('time_after_ms'),
+            'actual_change': source_feedback(attempt.get('parent_source'), attempt.get('candidate_source'), max_chars=800),
+        })
+    return records

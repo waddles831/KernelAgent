@@ -1,5 +1,6 @@
 """Bounded selected-task delivery intervention; never resume a formal trajectory."""
 import argparse
+import ast
 import asyncio
 import copy
 import fcntl
@@ -136,7 +137,8 @@ async def request(plan, messages, folder):
         timeout=httpx.Timeout(plan['request_timeout_s'],connect=15)) as client:
         client._client.event_hooks.setdefault('request',[]).append(on_request)
         response = await asyncio.wait_for(client.chat.completions.create(model=plan['model'], messages=messages,
-            max_tokens=plan['max_output_tokens'], reasoning_effort='low', extra_body={'thinking':{'type':'enabled'}}),
+            max_tokens=plan['max_output_tokens'], reasoning_effort='low', extra_body={'thinking':{'type':'enabled'}},
+            **({'seed':plan['sampling_seed'],'temperature':0} if 'sampling_seed' in plan else {})),
             timeout=plan['request_timeout_s'])
     return response, call_id
 
@@ -397,6 +399,284 @@ def action_null_screen(differences, target_reduction):
             'scope':'Aggregate independent one-step action endpoints; exact conditional sign-flip band plus small-sample normal planning approximation. Not calibrated population power, per-task worst-case noise, online trajectory noise or fixed-code jitter.'}
 
 
+def normalize_stride_casts(source):
+    """Keep the cast dtype while accepting both specialized ints and tensors."""
+    tree = ast.parse(source)
+    replacements = []
+    lines = source.encode().splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    for function in tree.body:
+        if not isinstance(function, ast.FunctionDef) or not any(
+                isinstance(d, ast.Attribute) and isinstance(d.value, ast.Name)
+                and d.value.id == 'triton' and d.attr == 'jit' for d in function.decorator_list):
+            continue
+        parameters = {p.arg for p in function.args.posonlyargs + function.args.args}
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Call) or len(node.args) != 1 or node.keywords:
+                continue
+            receiver, dtype = node.func, node.args[0]
+            if (isinstance(receiver, ast.Attribute) and receiver.attr == 'to'
+                    and isinstance(receiver.value, ast.Name) and receiver.value.id in parameters
+                    and receiver.value.id.startswith('stride_')
+                    and isinstance(dtype, ast.Attribute) and isinstance(dtype.value, ast.Name)
+                    and dtype.value.id == 'tl' and dtype.attr == 'int32'):
+                start = offsets[node.lineno - 1] + node.col_offset
+                end = offsets[node.end_lineno - 1] + node.end_col_offset
+                replacements.append((start, end, f'tl.cast({receiver.value.id}, tl.int32)'.encode()))
+    result = source.encode()
+    for start, end, replacement in sorted(replacements, reverse=True):
+        result = result[:start] + replacement + result[end:]
+    return result.decode(), len(replacements)
+
+
+def prepare_single_experience(batch, *, truncated_batch=None, replication=False):
+    """Freeze one source-qualified lesson and its four target interventions."""
+    from tokenizers import Tokenizer
+    from kernel_memory.experience_v5 import promotion
+
+    runs = ROOT / 'runs'
+    previous = runs / 'qualified_auto_transfer_20261110'
+    target = previous / 'inputs/48'
+    source = runs / 'qualified_source53_20261110'
+    wrong = ROOT.parent / 'KernelAgent-memory-v5/runs/source57_utility_20261103/analysis/utility_review.json'
+    source_record = source / 'inputs/source_record.json'
+    qualification = source / 'QUALIFICATION.json'
+    repeats = read(qualification)['qualification']['repeat_evidence']
+    experience = read(source_record)['experience']
+    verified = promotion(experience, repeats)
+    if not verified['reliable_gain_established'] or not read(wrong)['local_source_utility_gate_passed']:
+        raise ValueError('Source qualification could not be re-established')
+    previous_plan = read(previous / 'plan.json')
+    for path in (target / 'parent.py', target / 'problem.py', target / 'common_prompt.txt'):
+        if previous_plan['inputs'].get(str(path)) != sha(path):
+            raise ValueError(f'Frozen task48 input changed: {path}')
+    common = (target / 'common_prompt.txt').read_text()
+    marker = '__QUALIFIED_CONTEXT__'
+    if common.count(marker) != 1:
+        raise ValueError('Expected one advisory insertion site')
+    parent = (target / 'parent.py').read_text()
+    edits = {
+        'BLOCK_INNER = 256': 'BLOCK_INNER = 512',
+        'BLOCK_MID = 32': 'BLOCK_MID = 16',
+        'range(0, mid, BLOCK_MID)': 'tl.range(0, mid, BLOCK_MID, num_stages=2)',
+        'tl.load(ptrs, mask=m2, other=0.0)': 'tl.load(ptrs, mask=m2, other=0.0, eviction_policy="evict_first")',
+    }
+    exact = parent
+    for before, after in edits.items():
+        if exact.count(before) != 1:
+            raise ValueError(f'Ambiguous prespecified target edit: {before}')
+        exact = exact.replace(before, after)
+    ast.parse(exact)
+    contexts = {
+        'none': '',
+        'verified': (
+            'Source task53, contiguous FP32 reduction over the middle axis. On A30, the exact '
+            'source rewrite was about 1.09x faster than its parent in three correct paired sessions. '
+            'The observed bundle uses inner tile 512, reduction tile 16, tl.range with 2 stages, '
+            'and evict_first on the streaming load. The source reduces min. Preserve the target '
+            'mean, masks, layout and accumulation semantics. The observed gain is source-only.'),
+        'shuffled': (
+            'Content-shuffled control derived from source task53. Parameter values are intentionally '
+            'permuted and have no measured utility in this mapping. The permuted bundle uses inner '
+            'tile 16, reduction tile 512, tl.range with 2 stages, and evict_first on the streaming '
+            'load. Treat applicability as unresolved. Preserve the target mean, masks, layout and '
+            'accumulation semantics.'),
+        'wrong': (
+            'Source task57, 2D transposed convolution. On A30, the exact source rewrite '
+            'was about 1.94x faster than its parent in three correct paired sessions. The observed '
+            'bundle replaces the tiled dot path with direct input-channel and spatial-tap loops. '
+            'Its prerequisites involve transposed convolution indexing and weight layout. '
+            'The observed gain is source-only.'),
+    }
+    if replication:
+        common = common.replace('ADVISORY DATA:',
+            'Triton 3.5 can specialize stride parameters to Python integers. '
+            'When casting a stride, use tl.cast(stride, tl.int32) or tl.cast(stride, tl.int64). '
+            'Keep offset arithmetic wide enough for the target tensor.\nADVISORY DATA:')
+        contexts['generic_evict_first'] = (
+            'Generic suggestion for a streaming read with little cache reuse: consider the '
+            'Triton eviction policy evict_first on the load. Assess relevance yourself. '
+            'Treat this suggestion as an untested hint. Keep the target mean, masks, layout '
+            'and accumulation semantics.')
+    tokenizer_path = runs / 'conditional_lesson_probe_20261109/inputs/tokenizer.json'
+    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    def token_count(context):
+        return len(tokenizer.encode(common.replace(marker, context), add_special_tokens=False).ids)
+
+    match = max(token_count(context) for key, context in contexts.items() if key != 'none') + 8
+    for arm in (name for name in contexts if name != 'none'):
+        base = contexts[arm]
+        context = next((base + '\n' + ' x' * n for n in range(256)
+                        if token_count(base + '\n' + ' x' * n) == match), None)
+        if context is None:
+            raise ValueError(f'Cannot match public-tokenizer input length for {arm}')
+        contexts[arm] = context
+    batch.mkdir(parents=True, exist_ok=False)
+    exact_path = batch / 'prespecified_edit.py'
+    exact_path.write_text(exact)
+    from kernelbench_runner.fairness import PRECISION_INSTRUCTION
+    order = list(contexts)
+    random.Random(241118).shuffle(order)
+    trials = []
+    evidence = [source_record, qualification, wrong, tokenizer_path, exact_path,
+                *(wrong.parent.parent / 'sources').glob('*.py'),
+                target / 'parent.py', target / 'problem.py', target / 'common_prompt.txt',
+                target / 'initial_state.json', *(Path(r['artifact']) for r in repeats)]
+    for arm in order:
+        prompt = batch / f'{arm}.json'
+        write(prompt, [{'role': 'system', 'content': PRECISION_INSTRUCTION},
+                       {'role': 'user', 'content': common.replace(marker, contexts[arm])}])
+        evidence.append(prompt)
+        trials.append({'name': arm, 'mode': arm, 'task': 48, 'phase': 'treatment',
+                       'prompt': str(prompt), 'evaluation_seed': 241141})
+    if replication:
+        seeds = (241151, 241152, 241153)
+        templates = {trial['mode']: trial for trial in trials}
+        trials = [
+            dict(templates[arm], name=f's{seed}_{arm}', evaluation_seed=seed, sampling_seed=seed)
+            for seed, shift in zip(seeds, (0, 2, 4))
+            for arm in order[shift:] + order[:shift]
+        ]
+        archived = (runs / 'single_experience_53_to_48_20261118_budget49k'
+                    / 'trials/shuffled/candidate.py')
+        repaired_code, rewrites = normalize_stride_casts(archived.read_text())
+        if rewrites == 0:
+            raise ValueError('Archived stride cast regression did not reproduce')
+        repair_path = batch / 'archived_shuffled_repaired.py'
+        repair_path.write_text(repaired_code)
+        evidence.extend([archived, repair_path])
+    direct_evidence = None
+    if truncated_batch is not None:
+        old_plan = read(truncated_batch / 'plan.json')
+        old_result = read(truncated_batch / 'RESULTS.json')
+        old_rows = {r['mode']: r for r in old_result['results']}
+        if (old_plan['version'] != 'single-experience-action-v1'
+                or set(old_rows) != set(contexts)
+                or not all(r['output_truncated'] for r in old_rows.values())
+                or not old_result['gates']['direct_utility']):
+            raise ValueError('Budget retry requires four truncated arms and a successful direct measurement')
+        old_by_arm = {t['mode']: t for t in old_plan['trials']}
+        for trial in trials:
+            old_trial = old_by_arm[trial['mode']]
+            if (sha(trial['prompt']) != old_plan['inputs'][old_trial['prompt']]
+                    or trial['evaluation_seed'] != old_trial['evaluation_seed']):
+                raise ValueError('Budget retry prompt or evaluation seed changed')
+        direct = old_result['prespecified_edit']
+        measured = read(direct['measurement'])
+        if (not measured['semantic_passed']
+                or measured['parent_sha256'] != sha(target / 'parent.py')
+                or measured['candidate_sha256'] != sha(exact_path)
+                or measured['seed'] != trials[0]['evaluation_seed']):
+            raise ValueError('Direct measurement is not for the exact prespecified edit')
+        evidence.extend([truncated_batch / 'plan.json', truncated_batch / 'RESULTS.json',
+                         Path(direct['measurement'])])
+        evidence.extend(Path(check['log']) for check in measured['checks'].values())
+        direct_evidence = str(truncated_batch / 'RESULTS.json')
+
+    prereg = batch / 'PREREG.md'
+    prereg.write_text(
+        '# Single experience intervention\n\n'
+        'Use the frozen memory-off task48 initial mean-reduction kernel and its NCU diagnosis. '
+        'Source task53 is qualified for its exact rewrite bundle on its own min-reduction task. '
+        'The transfer hypothesis concerns the entire four-edit bundle.\n\n'
+        'Four arms receive one independent optimization call each. Only the advisory insertion '
+        'differs. All arms request the same sampling seed and temperature, and evaluation uses an '
+        'identical seed. Provider determinism and public-tokenizer parity are unverified. Three '
+        'nonempty advisories have the same public-tokenizer length. The shuffled arm permutes '
+        'the two tile values. The wrong arm uses measured evidence from convolution.\n\n'
+        'Measure the prespecified edit directly and measure all returned kernels against the '
+        'same parent using semantic-v3 and alternating timing. Require verified-arm executable '
+        'AST equality with the prespecified edit, controls to remain distinct from that edit, '
+        'all arms correct, and verified-arm retained latency at least 5% below every control '
+        'for a positive case screen. The direct edit must also improve over its parent by 5%. '
+        'A single draw per arm tests this case and cannot establish repeatable content effects. '
+        'Report all outcomes, including failure and incumbent retention. No promotion or release.\n'
+        + ('\nThe original four requests returned zero code at 8,192 output tokens. This one '
+           'budget correction repeats the exact four prompts, with 49,152 output tokens and a '
+           '600-second request deadline for every arm. The successful direct-edit measurement '
+           'is reused as a separate, hash-bound result. No original arm output enters comparisons.\n'
+           if truncated_batch is not None else ''))
+    if replication:
+        prereg.write_text(
+            '# Task48 bounded replication and attribution\n\n'
+            'Three new paired seeds (241151, 241152, 241153), five arms per seed. All arms use '
+            'the same frozen task48 initial kernel and diagnosis. The evaluation seed and requested '
+            'API seed match within each block. Server-side sampling determinism is unverified. '
+            'Arm order is frozen and rotated between seeds. The four nonempty advisories have '
+            'matching public-tokenizer prompt length. The generic arm mentions evict_first '
+            'without a source, tile sizes or measured gains.\n\n'
+            'Before the first model call, measure the archived shuffled candidate with a mechanical '
+            'stride cast fix. It is a regression check and is excluded from the replication. '
+            'The same predeclared cast normalization is applied to every fresh response. '
+            'Preserve the raw source and the rewrite count. No model redraw for failed code.\n\n'
+            'Use semantic-v3 and alternating paired timing against the frozen parent. Endpoint is '
+            'the faster valid latency of candidate and parent, using each session’s median. Require '
+            'all 15 proposals to pass correctness and have measured latency. For replication, '
+            'verified retained latency must be at least 5% below each of none, wrong and shuffled '
+            'in every seed. Apply the same separate 5%-in-every-seed rule against the generic hint '
+            'for added content attribution. Report raw contrasts alongside each gate. '
+            'Exact-edit AST equality and use of evict_first are diagnostic only. '
+            'This paired case screen on task48 is not a population-level learning estimate.\n\n'
+            'Maximum 15 model requests, 16 timing sessions including regression, 49,152 tokens per '
+            'request, 940,000 observed tokens and 10 hours total. At most one retry for a transient '
+            'transport failure. A positive result supports a later prospective replication on '
+            'other targets. No cumulative launch from this batch.\n')
+    evidence.append(prereg)
+    plan = {key: previous_plan[key] for key in ('gpu_id', 'model', 'endpoint', 'api_key_env')}
+    plan.update(version='single-experience-action-v1', fixtures=[{
+        'task': 48, 'problem': str(target / 'problem.py'), 'parent': str(target / 'parent.py'),
+        'evaluation_seed': 241141}], trials=trials, max_calls=4, null_calls=0,
+        sampling_seed=241141, max_output_tokens=49152, request_timeout_s=600,
+        max_transport_attempts_per_call=2, observed_token_stop=240000, wall_s=7200,
+        evaluation_timeout_s=600, idle_timeout_s=900, prespecified_edit=str(exact_path),
+        public_tokenizer_lengths={arm: token_count(context) for arm, context in contexts.items()},
+        target_reduction=0.05, inputs={str(p): sha(p) for p in evidence}, runtime={
+            str(p): sha(p) for folder in ('kernel_memory', 'kernelbench_runner', 'triton_kernel_agent', 'scripts', 'utils')
+            for p in (ROOT / folder).rglob('*.py')})
+    if direct_evidence is not None:
+        plan['direct_evidence'] = direct_evidence
+    if replication:
+        plan.update(version='single-experience-replication-v1', max_calls=len(trials),
+                    seeds=list(seeds), cast_regression_candidate=str(repair_path),
+                    observed_token_stop=940000, wall_s=36000, evaluation_timeout_s=900)
+    write(batch / 'plan.json', plan)
+    write(batch / 'launch_review.json', {'passed': True, 'plan_sha256': sha(batch / 'plan.json')})
+    return {'batch': str(batch), 'order': order, 'max_model_calls': len(trials),
+            'max_timing_sessions': len(trials) + (0 if direct_evidence is not None else 1)}
+
+
+def replication_result(results, seeds, threshold):
+    arms = ('verified', 'none', 'wrong', 'shuffled', 'generic_evict_first')
+    by_cell = {(r['evaluation_seed'], r['mode']): r for r in results}
+    if len(by_cell) != len(results) or set(by_cell) != {(seed, arm) for seed in seeds for arm in arms}:
+        raise ValueError('Replication does not match the frozen seed and arm matrix')
+    contrasts = []
+    for seed in seeds:
+        verified = by_cell[seed, 'verified'].get('retained_latency_ms')
+        for arm in arms[1:]:
+            control = by_cell[seed, arm].get('retained_latency_ms')
+            reduction = 1 - verified / control if verified is not None and control is not None else None
+            contrasts.append({'seed': seed, 'control': arm, 'latency_reduction': reduction,
+                              'at_least_five_percent': reduction is not None and reduction >= threshold})
+    all_timed = all(r['correct_proposal'] and r.get('retained_latency_ms') is not None for r in results)
+    replicated = all_timed and all(r['at_least_five_percent'] for r in contrasts
+                                    if r['control'] != 'generic_evict_first')
+    attributed = all_timed and all(r['at_least_five_percent'] for r in contrasts
+                                    if r['control'] == 'generic_evict_first')
+    if not all_timed:
+        decision = 'INCOMPLETE_VALID_COVERAGE'
+    elif not replicated:
+        decision = 'NO_GO_REPLICATION'
+    elif not attributed:
+        decision = 'REPLICATED_CONTENT_ATTRIBUTION_UNRESOLVED'
+    else:
+        decision = 'TASK48_REPLICATION_AND_ATTRIBUTION_PASS'
+    return {'decision': decision, 'all_valid_and_timed': all_timed, 'replicated': replicated,
+            'better_than_generic_hint': attributed, 'contrasts': contrasts}
+
+
 def run_qualified_actions(batch, plan):
     """One frozen causal action study; a retained incumbent is a valid endpoint."""
     import math, statistics, time
@@ -413,8 +693,21 @@ def run_qualified_actions(batch, plan):
     if (batch/'launch.json').exists():raise RuntimeError('Already launched; inspect original process')
     review=read(batch/'launch_review.json')
     assert review['passed'] and review['plan_sha256']==sha(batch/'plan.json')
-    assert len(plan['fixtures'])==2 and len(plan['trials'])==plan['max_calls']==24
-    assert all(t['phase']=='null' for t in plan['trials'][:plan['null_calls']]) and plan['null_calls']==12
+    replication = plan['version'] == 'single-experience-replication-v1'
+    single = plan['version'] in ('single-experience-action-v1', 'single-experience-replication-v1')
+    if replication:
+        assert len(plan['fixtures']) == 1 and len(plan['trials']) == plan['max_calls'] == 15
+        assert plan['null_calls'] == 0 and len(plan['seeds']) == 3
+        assert all(t['evaluation_seed'] == t['sampling_seed'] for t in plan['trials'])
+        replication_result([dict(t, correct_proposal=False) for t in plan['trials']],
+                           plan['seeds'], plan['target_reduction'])
+    elif single:
+        assert len(plan['fixtures']) == 1 and len(plan['trials']) == plan['max_calls'] == 4
+        assert {t['mode'] for t in plan['trials']} == {'none', 'verified', 'shuffled', 'wrong'}
+        assert plan['null_calls'] == 0
+    else:
+        assert len(plan['fixtures'])==2 and len(plan['trials'])==plan['max_calls']==24
+        assert all(t['phase']=='null' for t in plan['trials'][:plan['null_calls']]) and plan['null_calls']==12
     for path,h in {**plan['inputs'],**plan['runtime']}.items():
         if sha(path)!=h:raise RuntimeError('Frozen artifact changed: '+path)
     started=time.monotonic();used=0;calls=0;results=[]
@@ -422,6 +715,8 @@ def run_qualified_actions(batch, plan):
     def wall():
         if time.monotonic()-started>=plan['wall_s']:raise RuntimeError('Frozen wall cap exhausted')
     def measure(name, fixture, candidate):
+        if replication:
+            wait_for_idle(plan['gpu_id'], plan['idle_timeout_s'], confirmations=1)
         wall();folder=batch/'measurements'/name;folder.mkdir(parents=True,exist_ok=False)
         cmd=[sys.executable,'-u','-m','scripts.measure_memory_pair','--problem',fixture['problem'],
             '--parent',fixture['parent'],'--candidate',str(candidate),'--condition-sha256',sha(fixture['parent']),
@@ -445,9 +740,37 @@ def run_qualified_actions(batch, plan):
         custom_kernel = bool(read(folder/'compiler_resources.json').get('launches')) if passed else False
         passed = passed and custom_kernel
         gain=max(1.,statistics.median(data['parent_samples_ms'])/statistics.median(data['candidate_samples_ms'])) if passed else 1.
-        return dict(correct_proposal=passed,invoked_triton_kernel=custom_kernel,retained_gain=gain,measurement=str(path))
+        result = dict(correct_proposal=passed,invoked_triton_kernel=custom_kernel,retained_gain=gain,measurement=str(path))
+        if single and passed:
+            parent_ms = statistics.median(data['parent_samples_ms'])
+            candidate_ms = statistics.median(data['candidate_samples_ms'])
+            result.update(parent_ms=parent_ms, candidate_ms=candidate_ms,
+                          retained_latency_ms=min(parent_ms, candidate_ms))
+        return result
     wait_for_idle(plan['gpu_id'],plan['idle_timeout_s'],confirmations=1)
-    for fixture in plan['fixtures']:
+    direct = None
+    if single:
+        fixture = plan['fixtures'][0]
+        edit = Path(plan['prespecified_edit'])
+        expected_ast = ast.dump(ast.parse(edit.read_text()))
+        if replication:
+            write(batch/'phase.json', {'utc':utc(), 'phase':'checking_archived_shuffled_repair'})
+            repair = measure('archived_shuffled_repair', fixture, Path(plan['cast_regression_candidate']))
+            write(batch/'CAST_REGRESSION.json', repair)
+            if not repair['correct_proposal']:
+                write(batch/'RESULTS.json', {'decision':'HOLD_ARCHIVED_CAST_REGRESSION', 'results':[],
+                                            'observed_tokens':0, 'main_release':False})
+                write(batch/'phase.json', {'utc':utc(), 'phase':'archived_cast_regression_failed'})
+                return
+        elif plan.get('direct_evidence'):
+            direct = dict(read(plan['direct_evidence'])['prespecified_edit'],
+                          reused_evidence=plan['direct_evidence'])
+        else:
+            write(batch/'phase.json', {'utc':utc(), 'phase':'measuring_prespecified_edit'})
+            direct = measure('prespecified_edit', fixture, edit)
+        if not replication:
+            write(batch/'prespecified_edit_result.json', direct)
+    for fixture in ([] if single else plan['fixtures']):
         seeds=sorted({t['evaluation_seed'] for t in plan['trials'] if t['task']==fixture['task']})
         for seed in seeds:
             write(batch/'phase.json',{'utc':utc(),'phase':'incumbent_qualification','task':fixture['task'],'seed':seed})
@@ -464,6 +787,8 @@ def run_qualified_actions(batch, plan):
             wall();attempt_dir=folder/f'attempt_{attempt}';attempt_dir.mkdir()
             try:
                 bounded_plan=dict(plan,request_timeout_s=min(plan['request_timeout_s'],max(1,plan['wall_s']-(time.monotonic()-started))))
+                if replication:
+                    bounded_plan['sampling_seed'] = trial['sampling_seed']
                 response,call_id=asyncio.run(request(bounded_plan,messages,attempt_dir));break
             except Exception as exc:
                 transient=isinstance(exc,(openai.APITimeoutError,openai.APIConnectionError,asyncio.TimeoutError)) or (isinstance(exc,openai.APIStatusError) and (exc.status_code==429 or exc.status_code>=500))
@@ -476,16 +801,30 @@ def run_qualified_actions(batch, plan):
         result=dict(trial,usage=usage,observed_tokens=used,correct_proposal=False,retained_gain=1.,output_truncated=truncated,final_incumbent_valid=True)
         code=None if truncated else VerificationWorker._extract_code_from_response(SimpleNamespace(logger=logging.getLogger('extract')),reply,prefer_kernel_function=True)
         if code:
-            path=folder/'candidate.py';path.write_text(code)
+            path = folder / 'candidate.py'
+            (folder / 'raw_candidate.py' if replication else path).write_text(code)
             try:validate_source(code)
             except Exception as exc:result['invalid_source']=type(exc).__name__
             else:
+                if replication:
+                    code, count = normalize_stride_casts(code)
+                    result['stride_cast_rewrites'] = count
+                    result['evict_first_in_code'] = any(
+                        isinstance(node, ast.keyword) and node.arg == 'eviction_policy'
+                        and isinstance(node.value, ast.Constant) and node.value.value == 'evict_first'
+                        for node in ast.walk(ast.parse(code)))
+                    path.write_text(code)
                 fixture=dict(fixtures[trial['task']],evaluation_seed=trial['evaluation_seed'])
                 write(batch/'phase.json',{'utc':utc(),'phase':'evaluating','trial':trial['name'],'calls':calls,'observed_tokens':used})
+                if single:
+                    try:
+                        result['exact_edit_ast'] = ast.dump(ast.parse(code)) == expected_ast
+                    except SyntaxError:
+                        result['exact_edit_ast'] = False
                 result.update(measure(trial['name'],fixture,path))
         write(folder/'result.json',result);results.append(result)
         write(batch/'progress.json',{'completed':len(results),'planned':plan['max_calls'],'observed_tokens':used,'results':results})
-        if len(results)==plan['null_calls']:
+        if not single and len(results)==plan['null_calls']:
             pairs={}
             for row in results:pairs.setdefault((row['task'],row['repeat']),{})[row['mode']]=row['retained_gain']
             assert len(pairs)==6 and all(set(p)=={'empty_a','empty_b'} for p in pairs.values())
@@ -494,7 +833,33 @@ def run_qualified_actions(batch, plan):
             if not screen['passed']:
                 write(batch/'RESULTS.json',{'decision':'NO_GO_NULL_RESOLUTION','screen':screen,'results':results,'observed_tokens':used,'treatment_calls':0,'main_release':False})
                 write(batch/'phase.json',{'phase':'terminal_null_resolution_failed','utc':utc(),'calls':calls,'observed_tokens':used,'main_release':False});return
-    write(batch/'RESULTS.json',{'decision':'PENDING_CODE_FIDELITY_AND_EFFECT_REVIEW','results':results,'observed_tokens':used,'screen':read(batch/'NULL_SCREEN.json'),'main_release':False})
+    if replication:
+        verdict = replication_result(results, plan['seeds'], plan['target_reduction'])
+        write(batch/'RESULTS.json', {**verdict, 'results':results, 'observed_tokens':used,
+                                    'archived_cast_regression':repair, 'main_release':False})
+    elif single:
+        by_arm = {r['mode']: r for r in results}
+        verified = by_arm['verified']
+        controls = [by_arm[name] for name in ('none', 'shuffled', 'wrong')]
+        threshold = 1 - plan['target_reduction']
+        direct_pass = (direct['correct_proposal']
+                       and direct['candidate_ms'] <= threshold * direct['parent_ms'])
+        delivered_pass = (verified.get('exact_edit_ast') is True
+                          and all(r.get('exact_edit_ast') is False for r in controls))
+        timing_pass = (all(r['correct_proposal'] for r in results)
+                       and all(verified['retained_latency_ms'] <= threshold * r['retained_latency_ms']
+                               for r in controls))
+        gates = dict(direct_utility=direct_pass, exact_edit_specificity=delivered_pass,
+                     retained_latency=timing_pass)
+        if any(r['output_truncated'] for r in results):
+            decision = 'INCONCLUSIVE_OUTPUT_TRUNCATION'
+        else:
+            decision = 'POSITIVE_CASE_SCREEN' if all(gates.values()) else 'NO_GO_CASE_SCREEN'
+        write(batch/'RESULTS.json', {'decision':decision,
+                                    'gates':gates, 'prespecified_edit':direct, 'results':results,
+                                    'observed_tokens':used, 'main_release':False})
+    else:
+        write(batch/'RESULTS.json',{'decision':'PENDING_CODE_FIDELITY_AND_EFFECT_REVIEW','results':results,'observed_tokens':used,'screen':read(batch/'NULL_SCREEN.json'),'main_release':False})
     write(batch/'phase.json',{'phase':'completed_awaiting_effect_review','utc':utc(),'calls':calls,'observed_tokens':used,'main_release':False})
 
 
@@ -567,18 +932,199 @@ def run(batch):
     write(batch / 'phase.json', {'utc':utc(),'phase':'completed_awaiting_analysis','trials':12,'observed_tokens':used,'full_release':False})
 
 
+def run_protected_schedule(batch, plan, *, continue_admission=False):
+    """Benchmark one verified schedule beside an ordinary search continuation."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timezone
+    import math
+    from statistics import median
+    import time
+
+    from dotenv import load_dotenv
+    from kernel_memory.collector import read_jsonl
+    from kernelbench_runner.campaign_budget import check_task_boundary, gpu_ownership_monitor
+    from kernelbench_runner.config import RunnerConfig
+    from kernelbench_runner.runner import _prepare_environment, _run_child
+    from kernelbench_runner.verified_memory import _measure, adoption_threshold, identity
+    from scripts.wait_for_idle_gpu import sample
+
+    manifest = 'FROZEN_ADMISSION_RECOVERY.sha256' if continue_admission else 'FROZEN.sha256'
+    subprocess.run(['sha256sum', '--quiet', '-c', str(batch / manifest)], check=True)
+    load_dotenv(ROOT.parent / 'KernelAgent-memory-v5' / '.env', override=False)
+    launched = datetime.fromisoformat(read(batch / 'launch.json')['utc'])
+    elapsed = (datetime.now(timezone.utc) - launched).total_seconds()
+    deadline = time.monotonic() + plan['wall_timeout_s'] - elapsed
+
+    def run_cell(cell):
+        folder = batch / cell['name']
+        config = RunnerConfig.from_json(folder / 'config.json')
+        problem, start = folder / 'problem.py', folder / 'initial.py'
+        env = _prepare_environment(config)
+        stop = Path(config.campaign_stop_file)
+        if sample(config.gpu_id).uuid != cell['gpu_uuid']:
+            raise RuntimeError(f'GPU {config.gpu_id} UUID differs from the frozen assignment')
+        check_task_boundary(stop, folder, cell['task'], gpu_id=config.gpu_id)
+
+        def child(command, *, timeout_s, **kwargs):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or stop.exists():
+                raise RuntimeError(f'Wall deadline or GPU ownership stop before {kwargs["log_path"]}')
+            result = _run_child(command, timeout_s=min(remaining, timeout_s), **kwargs)
+            if stop.exists():
+                raise RuntimeError(f'GPU ownership conflict: {stop}')
+            return result
+
+        def optimize(label, parent, rounds):
+            output, meta = folder / f'{label}.py', folder / f'{label}_metadata.json'
+            command = [sys.executable, '-m', 'kernelbench_runner.optimize_one', '--problem', str(problem),
+                       '--kernel', str(parent), '--output', str(output), '--metadata-output', str(meta),
+                       '--log-dir', str(folder / f'{label}_logs'), '--model', config.model,
+                       '--strategy', 'greedy', '--rounds', str(rounds), '--top-kernels', '1',
+                       '--bottlenecks', '1', '--max-no-improvement', '3', '--gpu-arch', 'Ampere',
+                       '--gpu-id', str(config.gpu_id), '--seed', str(config.random_seed),
+                       '--run-id', cell['name'], '--task-id', str(cell['task'])]
+            log = folder / f'{label}.log'
+            print(f'{cell["name"]} {label}', flush=True)
+            code, timed_out = child(command, cwd=ROOT, env=env, log_path=log,
+                                    timeout_s=config.optimization_timeout_s)
+            if timed_out or code != 0 or not meta.is_file():
+                raise RuntimeError(f'Ordinary optimization failed ({code}, timeout={timed_out}): {log}')
+            evidence = read(meta)
+            if (not evidence.get('optimization_stage_completed') or evidence.get('total_rounds') != rounds
+                    or evidence['initial_kernel_sha256'] != sha(parent)
+                    or evidence['best_kernel_sha256'] != sha(output)):
+                raise RuntimeError(f'Ordinary optimization incomplete: {meta}')
+            events = Path(env['KERNELAGENT_LLM_EVENTS'])
+            if any(row.get('status') == 'error' for row in read_jsonl(events)):
+                raise RuntimeError(f'Ordinary optimization has an exhausted request: {events}')
+            return output
+
+        def measure(label, parent, candidate, offset):
+            return _measure(child, config, env, problem, parent, candidate, identity(cell),
+                            config.random_seed + offset, folder / f'{label}.json')
+
+        def compare(label, parent, candidate):
+            if candidate is None:
+                return {'status': 'abstained', 'adopted': False, 'ratios': []}
+            if sha(parent) == sha(candidate):
+                return {'status': 'identical', 'adopted': False, 'ratios': [1.0, 1.0]}
+            ratios = []
+            for index in range(2):
+                result = measure(f'{label}_{index}', parent, candidate, index + 1)
+                if not result['semantic_passed']:
+                    return {'status': 'candidate_incorrect', 'adopted': False, 'ratios': ratios}
+                ratios.append(median(result['candidate_samples_ms']) / median(result['parent_samples_ms']))
+            return {'status': 'measured', 'adopted': all(-math.log(r) >= threshold for r in ratios),
+                    'ratios': ratios}
+
+        with gpu_ownership_monitor(config):
+            incumbent = optimize('incumbent', start, 2)
+            ordinary = optimize('ordinary', incumbent, 1)
+            null = measure('null', incumbent, incumbent, 0)
+            noise = max(abs(math.log(b / a)) for a, b in zip(null['parent_samples_ms'], null['candidate_samples_ms']))
+            threshold = adoption_threshold(noise)
+            memory = folder / 'memory.py' if cell['experience_id'] else None
+            ordinary_result = compare('ordinary_vs_shared', incumbent, ordinary)
+            identical_extra = memory is not None and sha(ordinary) == sha(memory)
+            memory_result = ordinary_result if identical_extra else compare('memory_vs_shared', incumbent, memory)
+            protected = ordinary if ordinary_result['adopted'] else incumbent
+            if protected == incumbent:
+                protected_result = memory_result
+            elif not memory_result['adopted']:
+                protected_result = {'status': 'no_shared_gain', 'adopted': False, 'ratios': []}
+            else:
+                protected_result = compare('memory_vs_protected', protected, memory)
+        if stop.exists():
+            raise RuntimeError(f'GPU ownership conflict: {stop}')
+        return dict(cell, status='completed', null_log_bound=noise, adoption_log_threshold=threshold,
+                    ordinary_vs_shared=ordinary_result, memory_vs_shared=memory_result,
+                    memory_vs_protected=protected_result,
+                    selected_sha256=sha(memory if protected_result['adopted'] else protected))
+
+    def lane(cells):
+        for cell in cells:
+            try:
+                outcome = run_cell(cell)
+            except Exception as exc:
+                outcome = dict(cell, status='held', error=f'{type(exc).__name__}: {exc}')
+            write(batch / cell['name'] / 'result.json', outcome)
+            print(f'{cell["name"]} {outcome["status"]} {outcome.get("error", "")}', flush=True)
+            if outcome['status'] == 'held':
+                break
+
+    with (batch / 'driver.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        phase_path = batch / 'phase.json'
+        if continue_admission:
+            if read(phase_path).get('decision') != 'INCOMPLETE':
+                raise RuntimeError('GPU admission continuation requires a terminal incomplete comparison')
+            amendment = read(batch / 'ADMISSION_RECOVERY.json')
+            pending = next(c for c in plan['cells'] if c['name'] == amendment['cell'])
+            folder = batch / pending['name']
+            previous = read(folder / 'result.json')
+            if (previous.get('status') != 'held' or 'compute_pids=()' not in previous.get('error', '')
+                    or sha(folder / 'result.json') != amendment['held_result_sha256']
+                    or (folder / 'incumbent.log').exists() or time.monotonic() >= deadline):
+                raise RuntimeError('The recorded admission hold is not an unstarted case within the original deadline')
+            lanes = [[pending]]
+        else:
+            if phase_path.exists():
+                raise RuntimeError('This frozen comparison has already launched')
+            lanes = [[c for c in plan['cells'] if c['gpu'] == gpu] for gpu in plan['gpus']]
+        write(phase_path, {'phase': 'running', 'utc': utc(), 'pid': os.getpid(), 'planned': len(plan['cells']),
+                           'admission_continuation': continue_admission})
+        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+            list(pool.map(lane, lanes))
+        outcomes = [read(path) for c in plan['cells'] if (path := batch / c['name'] / 'result.json').exists()]
+        complete = [c for c in outcomes if c['status'] == 'completed']
+        gains = [c for c in complete if c['memory_vs_protected']['adopted']]
+        counts = {str(task): sum(c['task'] == task for c in gains) for task in sorted({c['task'] for c in plan['cells']})}
+        if len(complete) != len(plan['cells']):
+            decision = 'INCOMPLETE'
+        elif max(counts.values()) >= 2:
+            decision = 'REPEATED_PROTECTED_TRANSFER'
+        else:
+            decision = 'NO_REPEATED_PROTECTED_TRANSFER'
+        write(batch / 'RESULTS.json', {'utc': utc(), 'decision': decision, 'planned': len(plan['cells']),
+                                      'completed': len(complete), 'protected_gains_by_task': counts,
+                                      'main_release': False, 'outcomes': outcomes})
+        write(batch / 'phase.json', {'phase': 'terminal', 'utc': utc(), 'decision': decision, 'completed': len(complete)})
+        print(decision, counts, flush=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(); parser.add_argument('--batch',type=Path,required=True); parser.add_argument('--prepare',action='store_true')
     parser.add_argument('--conditional-lesson',action='store_true')
+    parser.add_argument('--single-experience',action='store_true')
+    parser.add_argument('--replicate-single-experience',action='store_true')
+    parser.add_argument('--retry-truncated-batch',type=Path)
     parser.add_argument('--continue-output-budget',action='store_true')
+    parser.add_argument('--continue-admission',action='store_true')
     args = parser.parse_args(); batch = args.batch.resolve()
-    if args.prepare: print(json.dumps(prepare_conditional(batch) if args.conditional_lesson else prepare(batch)))
+    if args.prepare:
+        if args.continue_admission:
+            parser.error('GPU admission continuation uses the existing frozen batch')
+        if args.replicate_single_experience and args.retry_truncated_batch:
+            parser.error('Replication cannot reuse a truncated batch')
+        if args.single_experience or args.replicate_single_experience:
+            print(json.dumps(prepare_single_experience(
+                batch, truncated_batch=args.retry_truncated_batch.resolve() if args.retry_truncated_batch else None,
+                replication=args.replicate_single_experience)))
+        else:
+            print(json.dumps((prepare_conditional if args.conditional_lesson else prepare)(batch)))
     else:
+        plan = None
         try:
             plan=read(batch/'plan.json')
-            if plan.get('version')=='qualified-auto-action-v1':run_qualified_actions(batch,plan)
+            if plan.get('version') == 'protected-schedule-v1':
+                run_protected_schedule(batch, plan, continue_admission=args.continue_admission)
+            elif args.continue_admission:
+                parser.error('GPU admission continuation requires a protected schedule batch')
+            elif plan.get('version') in ('qualified-auto-action-v1', 'single-experience-action-v1',
+                                       'single-experience-replication-v1'):run_qualified_actions(batch,plan)
             elif plan.get('version')=='conditional-lesson-probe-v1':run_conditional(batch,plan,continue_output_budget=args.continue_output_budget)
             else:run(batch)
         except Exception as exc:
-            write(batch / 'phase.json',{'utc':utc(),'phase':'requires_inspection','error_type':type(exc).__name__,'error':str(exc)})
+            if not plan or plan.get('version') != 'protected-schedule-v1':
+                write(batch / 'phase.json',{'utc':utc(),'phase':'requires_inspection','error_type':type(exc).__name__,'error':str(exc)})
             raise

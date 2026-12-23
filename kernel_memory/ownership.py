@@ -43,6 +43,25 @@ def initialize_run_memory(config,run_dir):
         # A copied config, even one containing an old UUID/path, starts a NEW
         # independent namespace unless it is an explicit reviewed recovery.
         namespace=uuid.uuid4().hex
+        if config.infrastructure_revalidation_manifest:
+            # A fresh empty replacement store preserves lineage, never old
+            # timing-dependent summaries. The original store stays untouched.
+            from kernelbench_runner.resume_prefix import effective_campaign_config, _sha
+            manifest_path = Path(config.infrastructure_revalidation_manifest).resolve()
+            manifest = json.loads(manifest_path.read_text())
+            item = manifest['runs'][config.experiment_name]
+            plan = json.loads((manifest_path.parent/'plan.json').read_text())
+            entry = next(e for e in plan['runs'] if e['name'] == config.experiment_name)
+            effective_campaign_config(manifest_path.parent, entry)
+            if run_dir != Path(item['run_dir']).resolve():
+                raise ValueError('Revalidation memory destination mismatch')
+            original_store = Path(item['original_run_dir'])/'memory'
+            if _sha(original_store/OWNER_FILE) != item['original_memory_owner_sha256']:
+                raise ValueError('Original memory owner changed')
+            original_owner = owner(original_store, item['namespace_id'])
+            if original_owner['origin_experiment_name'] != config.experiment_name:
+                raise ValueError('Revalidation memory belongs to another arm')
+            namespace = item['namespace_id']
     target.mkdir(exist_ok=False,mode=0o700)
     value=create_owner(target,namespace,config.experiment_name,
                        origin_run_dir=previous['origin_run_dir'] if previous else run_dir,inherited_from=source)

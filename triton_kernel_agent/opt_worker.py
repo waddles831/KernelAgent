@@ -28,6 +28,7 @@ The worker assembles modular components from opt_worker_component/:
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -242,6 +243,10 @@ class OptimizationWorker:
         if pairing_config:
             from kernelbench_runner.optimization_pairing import install
             self.pairing_state = install(self, pairing_config)
+            if os.environ.get("KERNELAGENT_EVALUATION_PROTOCOL") == "semantic-v3":
+                self.verification_worker._candidate_local_timeouts = True
+                self.verification_worker._candidate_progress_grace = True
+                self.verification_worker._candidate_cleanup_timeout_s = 30
 
     def _setup_logging(self) -> None:
         """Setup worker-specific logging."""

@@ -60,8 +60,10 @@ def ledger(run_dirs):
         # Older blocked views wrote selector logs beside snapshot directories.
         # These are live run logs, not copied evidence inside a numbered snapshot.
         candidates += [(index, root / 'memory_snapshots' / name) for index, name in optional]
+        for branch in (root / 'kernels').glob('*/protected_continuation/memory_*'):
+            candidates.extend((index, branch / name) for index, name in enumerate(names))
         for index, path in candidates:
-            if not path.exists():
+            if str(path) in hashes or not path.exists():
                 continue
             data = path.read_bytes()
             hashes[str(path)] = hashlib.sha256(data).hexdigest()

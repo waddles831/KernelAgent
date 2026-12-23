@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 from kernel_memory.distillation import digest
-from kernel_memory.source_context import render,VERSION
+from kernel_memory.source_context import PROTOCOLS, render
 from kernel_memory.source_implementation import attach_final_sources
 
 
@@ -20,7 +20,10 @@ def check_query(query,store,run,semantic_records,budget,max_items=3):
         roots.append((run/'memory_snapshots'/'source_contexts').resolve())
     if not any(r in path.parents for r in roots):raise ValueError('External source delivery artifact')
     value=json.loads((path/'input.json').read_text())
-    if (value['protocol']!=VERSION or value['memory_namespace_id']!=store.namespace_id
+    if (value['protocol'] not in PROTOCOLS or value['protocol'] != delivery.get('protocol')
+            or (config_path.exists() and 'memory_source_context_protocol' in config
+                and value['protocol'] != config['memory_source_context_protocol'])
+            or value['memory_namespace_id']!=store.namespace_id
             or value['target_task_id']!=query['task_id'] or value['budget_chars']!=budget
             or digest(value)!=delivery.get('input_sha256') or path.name!=digest(value)):
         raise ValueError('Source delivery input identity mismatch')
@@ -72,7 +75,7 @@ def check_query(query,store,run,semantic_records,budget,max_items=3):
     by_id={item['source_id']:item for item in value['items']}
     if any(item.get('semantic_adaptation_proposal') != by_id.get(item['source_id'], {}).get('semantic_adaptation_proposal') for item in query['retrieved']):
         raise ValueError('Delivered generator proposal differs from rendered evidence')
-    context,evidence=render(value['items'],value['budget_chars'])
+    context,evidence=render(value['items'],value['budget_chars'],protocol=value['protocol'])
     if (context!=query['prompt_context'] or context!=(path/'context.txt').read_text()
             or evidence!=json.loads((path/'delivery.json').read_text())
             or delivery!={'artifact':str(path),'input_sha256':digest(value),**evidence}

@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -425,11 +426,16 @@ class VerificationWorker:
                 if getattr(self, '_candidate_local_timeouts', False) and control() is None:
                     from utils.owned_subprocess import run as owned_run
                     import uuid
+                    options = {}
+                    if getattr(self, '_candidate_progress_grace', False):
+                        options["timeout_grace"] = self._verification_progress_grace
                     result = owned_run(
                         test_subprocess_command(test_file),
                         report_path=self.workdir / 'verification_owned' / (uuid.uuid4().hex + '.json'),
                         cwd=str(self.workdir), capture_output=True, text=True,
-                        timeout=self.test_timeout_s)
+                        timeout=self.test_timeout_s,
+                        cleanup_timeout_s=getattr(self, '_candidate_cleanup_timeout_s', 2),
+                        **options)
                 else:
                     result = controlled_run(
                         subprocess.run,
@@ -466,10 +472,13 @@ class VerificationWorker:
                 verify(ownership)
                 self._last_verification_cleanup = ownership
             self.logger.error("Test timed out")
+            output = exc.output or ""
+            if isinstance(output, bytes):
+                output = output.decode(errors="replace")
             return (
                 False,
-                "",
-                f"Test execution timed out after {self.test_timeout_s} seconds",
+                output,
+                f"Test execution timed out after {exc.timeout} seconds",
             )
         except Exception as e:
             from kernelbench_runner.optimization_process import control
@@ -477,6 +486,19 @@ class VerificationWorker:
                 raise
             self.logger.error(f"Test execution error: {e}")
             return False, "", str(e)
+
+    def _verification_progress_grace(self, output):
+        # Reaching trial 3 proves that at least two full semantic cases returned.
+        # Let the same process finish under one additional bounded interval.
+        output = output or ""
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        progress = re.findall(r"^VERIFY: trial (?:[3-9]|[1-9][0-9]+) \w+ ([0-9]+\.[0-9]+)$",
+                              output, re.MULTILINE)
+        if progress and 0 <= time.monotonic() - float(progress[-1]) <= self.test_timeout_s / 2:
+            self.logger.info("Extending an active semantic verification by %ss", self.test_timeout_s)
+            return self.test_timeout_s
+        return 0
 
     def _call_llm(self, messages: list, **kwargs) -> str:
         """
@@ -514,20 +536,19 @@ class VerificationWorker:
         if self.provider:
             try:
                 self.logger.info(f"Refining kernel using {self.openai_model}")
-                # Compiler failures may include megabytes of generated IR. Keep
-                # the raw output as evidence, but never interpolate it unbounded
-                # into a paid refinement request.
-                from utils.diagnostic_feedback import bounded_diagnostic
-                import time
+                from utils.diagnostic_feedback import bounded_diagnostic, verifier_feedback
                 raw_error_info = error_info
-                error_info = {k: bounded_diagnostic(v) if k in ('stdout','stderr') else v
-                              for k,v in raw_error_info.items()}
+                error_info = dict(raw_error_info)
+                for stream in ('stdout', 'stderr'):
+                    value = raw_error_info.get(stream)
+                    if isinstance(value, str):
+                        error_info[stream] = bounded_diagnostic(verifier_feedback(value))
                 if error_info != raw_error_info:
                     evidence = self.log_dir / f'refinement_diagnostics_{time.time_ns()}.json'
                     evidence.write_text(json.dumps({'raw':raw_error_info,'prompt':error_info,
                         'kernel_code':kernel_code,'test_code':test_code,
                         'problem_description':problem_description},indent=2))
-                    self.logger.info('Oversized diagnostics abbreviated for prompt; full evidence: %s',evidence)
+                    self.logger.info('Verifier diagnostics projected for prompt; full evidence: %s', evidence)
 
                 # Build context from history
                 history_context = ""
@@ -537,10 +558,10 @@ class VerificationWorker:
                         history_context += f"\nAttempt {i + 1}:\n"
                         history_context += f"Kernel code:\n```python\n{round_data['kernel_code'][:500]}...\n```\n"
                         if round_data.get("stderr"):
-                            history_context += f"Error: {round_data['stderr'][:2000]}\n"
+                            history_context += f"Error: {verifier_feedback(round_data['stderr'])[:2000]}\n"
                         if round_data.get("stdout"):
                             history_context += (
-                                f"Output: {round_data['stdout'][:1000]}\n"
+                                f"Output: {verifier_feedback(round_data['stdout'])[:1000]}\n"
                             )
 
                 # Create refinement prompt using template
@@ -794,6 +815,7 @@ class VerificationWorker:
             Tuple of (success, stdout, stderr, violation_message)
             - violation_message is set if PyTorch usage detected, None otherwise
         """
+        self._last_verification_cleanup = None
         # Fail before spawning a GPU compiler, but follow the ordinary refinement
         # path and retain this failed proposal in the optimization history.
         if getattr(getattr(self, '_platform_config', None), 'name', None) == 'cuda':
@@ -827,6 +849,8 @@ class VerificationWorker:
         test_code: list[str],
         problem_description: str,
         max_refine_attempts: int = 3,
+        *,
+        repair_malformed: bool = False,
     ) -> tuple[bool, str, str]:
         """
         Verify kernel correctness with refinement attempts.
@@ -839,6 +863,7 @@ class VerificationWorker:
             test_code: List of test code strings (primary + additional tests)
             problem_description: Problem description for refinement context
             max_refine_attempts: Maximum refinement attempts if verification fails
+            repair_malformed: Let an invalid seed consume the same refinement budget
 
         Returns:
             Tuple of (success, final_kernel_code, error_feedback)
@@ -851,17 +876,19 @@ class VerificationWorker:
 
         malformed_reason = self._validate_kernel_candidate(current_kernel)
         if malformed_reason:
-            error_feedback = f"Malformed LLM kernel response: {malformed_reason}"
-            self.logger.warning(f"❌ {error_feedback}")
-            return False, current_kernel, error_feedback
+            stderr = f"Malformed LLM kernel response: {malformed_reason}"
+            self.logger.warning(stderr)
+            if not repair_malformed or not max_refine_attempts:
+                return False, current_kernel, stderr
 
-        # Write files for testing (primary + additional tests)
         self._write_files(current_kernel, test_code)
+        if malformed_reason:
+            success, stdout, violation = False, "", None
+        else:
+            success, stdout, stderr, violation = self._single_verification_pass(current_kernel)
 
-        # Initial verification (additional tests chained automatically by _run_test)
-        success, stdout, stderr, violation = self._single_verification_pass(
-            current_kernel
-        )
+        if getattr(self, "_last_verification_cleanup", None) is not None:
+            return False, current_kernel, stderr
 
         if violation:
             # Log initial failure so refinement LLM sees it in history
@@ -913,6 +940,9 @@ class VerificationWorker:
             success, stdout, stderr, violation = self._single_verification_pass(
                 refined_kernel
             )
+
+            if getattr(self, "_last_verification_cleanup", None) is not None:
+                return False, refined_kernel, stderr
 
             if violation:
                 current_kernel = refined_kernel

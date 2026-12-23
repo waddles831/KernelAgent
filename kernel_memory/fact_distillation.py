@@ -23,8 +23,11 @@ def catalog(records):
     for row in records:
         roots = {key: row[key] for key in ('correctness_status', 'measurement',
                  'candidate_latency_ms', 'baseline_latency_ms', 'task_speedup_vs_torch_compile',
-                 'memory_use_observation')
+                 'memory_use_observation', 'paired_continuation_regression')
                  if key in row}
+        strides = ((row.get('actual_change') or {}).get('observed_facts') or {}).get('dot_load_strides')
+        if strides:
+            roots['actual_change'] = {'observed_facts': {'dot_load_strides': strides}}
         execution = row.get('source_execution')
         if execution is not None:
             expected = row.get('candidate_sha256') or (row.get('code_evidence') or {}).get('sha256')
@@ -77,18 +80,34 @@ def evidence_packet(records, *, namespace_id, before_task_id, max_prompt_chars=1
     packet = core.evidence_packet(records, namespace_id=namespace_id, before_task_id=before_task_id)
     packet['version'] = VERSION
     packet['fact_catalog'] = catalog(packet['records'])
-    # New observations are optional; preserve exact historical packets/prompts.
-    if any((r.get('code_evidence') or {}).get('loop_structure') for r in packet['records']):
+    # Preserve exact stored packets. The priority only applies to new packets.
+    if any((r.get('code_evidence') or {}).get('loop_structure') or r.get('memory_use_observation')
+           or (r.get('measurement') or {}).get('paired_regression') or r.get('paired_continuation_regression')
+           for r in packet['records']):
         omitted = set()
         original_order = [r['record_id'] for r in records]
         raw = {r['record_id']:r for r in records}
         has_optimization = any(r.get('phase') == 'optimization' for r in records)
+        # Keep one target counterexample involving actually delivered experience
+        # ahead of ordinary details when the complete packet exceeds the cap.
+        counterexample = next((
+            r['record_id'] for r in packet['records'][1:]
+            if (r.get('measurement') or {}).get('paired_regression')
+        ), None) or next((
+            r['record_id'] for r in reversed(packet['records'][1:])
+            if r.get('memory_use_observation') and r.get('correctness_status') == 'internal_failed'
+        ), None) or next((
+            r['record_id'] for r in reversed(packet['records'][1:])
+            if r.get('memory_use_observation')
+            and type((r.get('measurement') or {}).get('local_speedup')) in (int, float)
+            and r['measurement']['local_speedup'] < 1
+        ), None)
         while len(build_prompt(packet)) > max_prompt_chars and len(packet['records']) > 1:
-            # Preserve final evidence (first), then optimization contrasts.
-            # Drop generation detail before optimization, independent of outcome.
-            index = next((i for i in range(len(packet['records'])-1,0,-1)
-                          if has_optimization and raw[packet['records'][i]['record_id']].get('phase') != 'optimization'),
-                         len(packet['records'])-1)
+            removable = [i for i in range(len(packet['records']) - 1, 0, -1)
+                         if packet['records'][i]['record_id'] != counterexample]
+            index = next((i for i in removable if has_optimization
+                          and raw[packet['records'][i]['record_id']].get('phase') != 'optimization'),
+                         removable[0] if removable else len(packet['records']) - 1)
             omitted.add(packet['records'].pop(index)['record_id'])
             packet['omitted_record_ids'] = [rid for rid in original_order if rid in omitted]
             packet['input_budget_protocol'] = 'complete-record-budget-v1'
@@ -99,6 +118,13 @@ def evidence_packet(records, *, namespace_id, before_task_id, max_prompt_chars=1
 
 
 def build_prompt(packet):
+    timing_guidance = (
+        'Use the paired continuation measurements for the exact compared code. '
+        'Optimizer timing is a separate observation. A whole-continuation '
+        'regression applies to the combined code change under the observed '
+        'conditions. The contribution of individual edits or retrieved advice remains unknown. '
+    ) if any((r.get('measurement') or {}).get('paired_regression') or r.get('paired_continuation_regression')
+             for r in packet['records']) else ''
     feedback_guidance = (
         'Memory-use facts quote exposure metadata and SELF-REPORTED decisions, '
         'not proved adoption or implementation. Check actual code changes, '
@@ -153,7 +179,8 @@ def build_prompt(packet):
         'or tensor-core execution from tl.dot alone. Unknown prerequisites must remain '
         'explicit. Use alternatives and controlled tests to distinguish explanations. '
         'Do not promote a timing observation to a verified mechanism or general rule. '
-        + execution_guidance + loop_guidance + feedback_guidance + 'Use exactly this JSON shape:\n' + json.dumps(schema)
+        + execution_guidance + loop_guidance + feedback_guidance + timing_guidance
+        + 'Use exactly this JSON shape:\n' + json.dumps(schema)
         + '\nEVIDENCE:\n' + json.dumps(packet, ensure_ascii=False, sort_keys=True, allow_nan=False))
 
 

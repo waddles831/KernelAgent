@@ -42,6 +42,13 @@ NUMERICAL PRECISION CONTRACT (MANDATORY):
 - DO NOT silently cast inputs or outputs to a reduced precision (bfloat16/float16) or otherwise change numerical semantics. A kernel that only works with bfloat16/float16 inputs, or that emits a non-float32 output for a float32 task, is INCORRECT and will fail evaluation, even if it passes a self-generated test.
 - Reduced precision may be used only internally, and only if the reference computation does too; the externally visible input/output dtypes must match the reference.
 
+COMPILE AND LAUNCH CHECKLIST:
+- On a strict FP32 contract, keep floating-point intermediates in FP32 as well.
+- Use a compile-time power-of-two extent for `tl.arange(0, BLOCK)` and mask to the logical extent. CUDA grid axes y and z are limited to 65,535 blocks each. Flatten larger grids or tile them within these limits.
+- Use supported Triton APIs. On CUDA, `expm1` is available from `triton.language.extra.cuda.libdevice`.
+- Prefer a small, fixed launch configuration for the first correct implementation. Avoid large autotune sweeps and excessive unrolling during correctness validation.
+- Return the full Python implementation in a fenced code block.
+
 CRITICAL REQUIREMENTS - NO CHEATING ALLOWED:
 1. The implementation must be a complete, valid Python file
 2. Import necessary modules (triton, triton.language as tl, torch)

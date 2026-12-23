@@ -2,8 +2,7 @@
 
 This pass turns raw attempt evidence into a small number of versioned,
 evidence-linked lessons.  It is deterministic and uses **only** measured
-telemetry: ``local_speedup`` (parent-relative, optimizer-internal
-``do_bench``), the internal verification outcome, and explicit failure
+telemetry: parent-relative ``local_speedup``, verification, and explicit failure
 categories.  No LLM is consulted, so nothing here can overwrite a measurement
 or promote an unverified candidate.  An optional ``suggested_lesson`` string
 may be attached by a caller, but it is stored as interpretation only.
@@ -127,7 +126,9 @@ def build_summaries(
             f"profile={'/'.join(sorted(profile_statuses)) or 'unknown'}"
         )
         caveat_bits = [
-            "parent-relative optimizer telemetry only; not the project evaluator",
+            "parent-relative observations include paired continuation timing"
+            if any((a.get("measurement") or {}).get("paired_regression") for a in group)
+            else "parent-relative optimizer telemetry only; not the project evaluator",
             "revalidate on the target kernel",
         ]
         if mean_delta is None:

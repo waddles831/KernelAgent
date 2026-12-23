@@ -42,7 +42,7 @@ def evidence_packet(records, *, namespace_id, before_task_id):
                   'candidate_sha256', 'measurement', 'failure_category', 'error_summary')
         fields += ('candidate_latency_ms', 'baseline_latency_ms',
                    'task_speedup_vs_torch_compile', 'measurement_basis',
-                   'candidate_origin', 'source_execution')
+                   'candidate_origin', 'source_execution', 'paired_continuation_regression')
         row = {key: copy.deepcopy(raw[key]) for key in fields if key in raw}
         # Task-local reflexion already exists. Carry its cross-task exposure
         # outcome into later consolidation too, without treating a declaration
@@ -59,6 +59,8 @@ def evidence_packet(records, *, namespace_id, before_task_id):
                 'delivered_source_ids': list(dict.fromkeys(delivered)),
                 'declaration_status': declaration.get('status'),
                 'self_reported_decision': copy.deepcopy(declaration.get('decision')),
+                **({'observed_implementation': copy.deepcopy(declaration['implementation'])}
+                   if declaration.get('implementation') else {}),
                 'candidate_sha256': raw.get('candidate_sha256'),
                 'parent_sha256': (raw.get('code_evidence') or {}).get('parent_sha256'),
                 'timing_reference_sha256': (raw.get('measurement') or {}).get('reference_candidate_sha256'),

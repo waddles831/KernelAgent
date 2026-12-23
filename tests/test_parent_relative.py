@@ -50,6 +50,49 @@ def test_retained_and_real_change_and_generation():
     r['decisions'][0]['parent_relative_evidence']['changes']=[change()]
     with pytest.raises(ValueError):selection_validate(json.dumps(r),p)
 
+
+def test_selection_example_includes_required_parent_evidence():
+    from kernel_memory.semantic_selection import prompt_for
+    p=packet()
+    prompt=prompt_for(p)
+    example=json.loads(prompt.split('Shape: ',1)[1].split('\nDATA:\n',1)[0])
+    evidence=example['decisions'][0]['parent_relative_evidence']
+    assert evidence['sha256']==p['target']['parent_relative_evidence']['sha256']
+    assert {'parent_sha256','start_line','end_line','quote','replacement','reason'}<=set(evidence['changes'][0])
+    assert 'smallest meaningful changed span' in prompt
+
+
+@pytest.mark.parametrize('source,start,end,replacement',[
+    ('def f(x):\n    if x:\n        x += 1\n    return x\n',3,4,
+     '        x += 2\n    return x\n'),
+    ('def f(x):\n    return sum(\n        [x, 1]\n    )\n',3,3,
+     '        [x, 2]\n'),
+    ('def f():\n    return """first\nsecond\nlast"""\n',3,3,
+     'changed\n'),
+])
+def test_parent_spans_use_complete_lexical_context(source,start,end,replacement):
+    p=parent_for(source,'own',2)
+    a=dict(parent_sha256=p['sha256'],start_line=start,end_line=end,
+           quote=''.join(p['lines'][start-1:end]),replacement=replacement,reason='Real change')
+    e={k:v for k,v in p.items() if k!='lines'} | {'retained':[a], 'changes':[a]}
+    validate(e,p,'adapt')
+    a['replacement']=a['quote']
+    with pytest.raises(ValueError,match='Textual no-op'):validate(e,p,'adapt')
+    a['quote']='invented\n'
+    with pytest.raises(ValueError,match='quotation'):validate(e,p,'adapt')
+
+
+def test_fragment_fix_keeps_comments_and_malformed_replacement_rejected():
+    p=parent_for('def f(x):\n    # comment\n    return (x + 1)\n','own',2)
+    e={k:v for k,v in p.items() if k!='lines'} | {'retained':[], 'changes':[]}
+    a=dict(parent_sha256=p['sha256'],start_line=2,end_line=2,quote=p['lines'][1])
+    e['retained']=[a]
+    with pytest.raises(ValueError,match='quotation'):validate(e,p,'reject')
+    e['retained']=[]
+    a.update(start_line=3,end_line=3,quote=p['lines'][2],replacement='    return (x + 2\n',reason='bad')
+    e['changes']=[a]
+    with pytest.raises(ValueError,match='Malformed code'):validate(e,p,'adapt')
+
 def test_invalid_is_retained_not_retried(tmp_path):
     p=packet();r=reply(p);r['decisions'][0]['parent_relative_evidence']['changes']=[];calls=[]
     for _ in range(2):

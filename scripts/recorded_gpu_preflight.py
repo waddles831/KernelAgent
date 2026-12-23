@@ -74,6 +74,9 @@ def admit_once(gpu_id, output, *, max_memory_mib=512, read=None):
         try:
             raw = (sample if read is None else read)(gpu_id)
             state = asdict(raw)
+            # The v1 admission certificate predates GPU identity reporting.
+            # Keep its state schema independent of the sampler's UUID field.
+            state.pop('uuid', None)
             state['compute_pids'] = list(state['compute_pids'])
             value['state'] = state
             value['reasons'] = reasons(state,max_memory_mib)

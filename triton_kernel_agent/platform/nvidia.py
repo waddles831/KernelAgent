@@ -60,6 +60,8 @@ class NvidiaVerifier(KernelVerifier):
         kernel_code: str,
         problem_file: Path,
         test_code: list[str],
+        *,
+        progress_grace: bool = False,
     ) -> bool:
         from triton_kernel_agent.worker import VerificationWorker
 
@@ -73,6 +75,9 @@ class NvidiaVerifier(KernelVerifier):
             workdir=verify_dir,
             log_dir=verify_dir,
         )
+        if progress_grace:
+            worker._candidate_local_timeouts = True
+            worker._candidate_progress_grace = True
 
         success, _, error = worker.verify_with_refinement(
             kernel_code=kernel_code,

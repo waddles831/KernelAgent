@@ -136,6 +136,14 @@ def _reflexion_for_round(reflexions: list[dict[str, Any]], round_num: int | None
     return reflexions[-1] if reflexions else None
 
 
+def optimization_attempt_fingerprint(payload, attempt):
+    """Bind an observation to the worker envelope and its exact raw attempt."""
+    envelope = {key: payload.get(key) for key in ('round_num', 'worker_id', 'parent_id', 'ptx_hash')}
+    if not attempt.get('candidate_source'):
+        envelope['kernel_code'] = payload.get('kernel_code')
+    return sha256_text(json.dumps([envelope, attempt], sort_keys=True, separators=(',', ':')))
+
+
 def attempt_records_from_optimization_evidence(
     evidence: list[dict[str, Any]],
     *,
@@ -148,7 +156,7 @@ def attempt_records_from_optimization_evidence(
 ) -> list[dict[str, Any]]:
     """Convert manager-written optimization trajectory records to attempts."""
     records: list[dict[str, Any]] = []
-    for payload in evidence:
+    for payload_index, payload in enumerate(evidence):
         parent_id = payload.get("parent_id")
         worker_id = payload.get("worker_id")
         result_kernel = payload.get("kernel_code")
@@ -271,6 +279,11 @@ def attempt_records_from_optimization_evidence(
                     provenance={
                         "worker_success": success,
                         "worker_local_round_num": attempt.get("round_num"),
+                        "optimizer_evidence": {
+                            "payload_index": payload_index,
+                            "attempt_index": index,
+                            "sha256": optimization_attempt_fingerprint(payload, attempt),
+                        },
                         "failure_stage": attempt.get("failure_stage"),
                         "candidate_code_available": candidate_code_available,
                         "candidate_code_note": (
